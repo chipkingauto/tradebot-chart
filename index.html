@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>График позиции</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; background: #131722; color: #d1d4dc; font: 13px -apple-system, system-ui, sans-serif; overflow: hidden; }
+  #bar { display: flex; align-items: center; gap: 4px; padding: 4px 6px; height: 40px; box-sizing: border-box; }
+  #head { margin-right: auto; line-height: 1.25; white-space: nowrap; overflow: hidden; }
+  #title { font-weight: 600; }
+  #title .long { color: #26a69a; } #title .short { color: #ef5350; }
+  #price { font-variant-numeric: tabular-nums; }
+  #price { font-size: 12px; }
+  .tf { background: #1e222d; color: #d1d4dc; border: 0; border-radius: 6px; padding: 5px 7px; font-size: 12px; flex: none; }
+  .tf.on { background: #2962ff; color: #fff; }
+  #chart { position: absolute; top: 40px; left: 0; right: 0; bottom: 0; }
+  #legend { position: absolute; left: 6px; top: 46px; z-index: 5; font-size: 11px; line-height: 1.5; background: rgba(19,23,34,.75); padding: 4px 6px; border-radius: 6px; pointer-events: none; }
+  #err { position: absolute; top: 50%; width: 100%; text-align: center; color: #ef5350; display: none; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <div id="head"><div id="title"></div><div id="price"></div></div>
+  <button class="tf" data-tf="1m">1м</button>
+  <button class="tf" data-tf="5m">5м</button>
+  <button class="tf" data-tf="15m">15м</button>
+  <button class="tf" data-tf="1h">1ч</button>
+  <button class="tf" data-tf="4h">4ч</button>
+</div>
+<div id="chart"></div>
+<div id="legend"></div>
+<div id="err"></div>
+<script>
+// Параметры приходят из ссылки бота: s=PEPEUSDT side=long|short e=средняя tp=1.1,1.15,1.2 th=взято ступеней
+// sl=стоп dca=цены усреднений liq=ликвидация tf=15m. Ключей и данных аккаунта здесь нет — только цены.
+const q = new URLSearchParams(location.search);
+const num = (k) => { const v = parseFloat(q.get(k)); return isFinite(v) && v > 0 ? v : null; };
+const list = (k) => (q.get(k) || "").split(",").map(parseFloat).filter((v) => isFinite(v) && v > 0);
+const sym = (q.get("s") || "BTCUSDT").toUpperCase().replace(/[^A-Z0-9]/g, "");
+const side = q.get("side") === "short" ? "short" : (q.get("side") === "long" ? "long" : null);
+const entry = num("e"), sl = num("sl"), liq = num("liq"), taken = parseInt(q.get("th") || "0", 10) || 0;
+const tps = list("tp"), dcas = list("dca");
+let tf = ["1m", "5m", "15m", "1h", "4h"].includes(q.get("tf")) ? q.get("tf") : "15m";
+
+const tg = window.Telegram && Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+
+const base = sym.endsWith("USDT") ? sym.slice(0, -4) + "/USDT" : sym;
+document.getElementById("title").innerHTML =
+  (side ? `<span class="${side}">${side === "long" ? "🟢 LONG" : "🔴 SHORT"}</span> ` : "") + base;
+
+// точность цены: по самому «длинному» из переданных уровней, не меньше 2 знаков
+const decimals = (v) => { const s = String(v); return s.includes("e-") ? parseInt(s.split("e-")[1], 10) + 1 : (s.split(".")[1] || "").length; };
+let prec = Math.max(2, ...[entry, sl, liq, ...tps, ...dcas].filter(Boolean).map(decimals));
+prec = Math.min(prec, 10);
+
+const el = document.getElementById("chart");
+const chart = LightweightCharts.createChart(el, {
+  autoSize: true,
+  layout: { background: { color: "#131722" }, textColor: "#d1d4dc" },
+  grid: { vertLines: { color: "#1e222d" }, horzLines: { color: "#1e222d" } },
+  rightPriceScale: { borderColor: "#2a2e39" },
+  timeScale: { borderColor: "#2a2e39", timeVisible: true, secondsVisible: false },
+  crosshair: { mode: 0 },
+});
+const series = chart.addCandlestickSeries({
+  upColor: "#26a69a", downColor: "#ef5350", borderVisible: false, wickUpColor: "#26a69a", wickDownColor: "#ef5350",
+  priceFormat: { type: "price", precision: prec, minMove: Math.pow(10, -prec) },
+});
+
+// шкала цены охватывает и свечи, и уровни позиции (кроме ликвидации — она обычно далеко), чтобы тейки и стоп были видны
+const levels = [entry, sl, ...tps, ...dcas].filter(Boolean);
+if (levels.length) {
+  series.applyOptions({
+    autoscaleInfoProvider: (orig) => {
+      const r = orig();
+      if (!r || !r.priceRange) return r;
+      r.priceRange.minValue = Math.min(r.priceRange.minValue, ...levels);
+      r.priceRange.maxValue = Math.max(r.priceRange.maxValue, ...levels);
+      return r;
+    },
+  });
+}
+
+// линии позиции
+const legend = [];
+const line = (price, color, title, style = 0, width = 2) => {
+  series.createPriceLine({ price, color, lineWidth: width, lineStyle: style, axisLabelVisible: true, title });
+};
+const fmt = (v) => v.toFixed(prec);
+if (entry) { line(entry, "#2962ff", "Вход", 0, 2); legend.push(`<span style="color:#5b8cff">━ вход ${fmt(entry)}</span>`); }
+tps.forEach((p, i) => {
+  const done = i < taken;
+  line(p, done ? "#787b86" : "#26a69a", `${done ? "✅ " : ""}TP${i + 1}`, done ? 2 : 0, 2);
+  legend.push(`<span style="color:${done ? "#9598a1" : "#26a69a"}">━ TP${i + 1} ${fmt(p)}${done ? " взят" : ""}</span>`);
+});
+dcas.forEach((p, i) => { line(p, "#ff9800", `DCA${i + 1}`, 2, 1); });
+if (dcas.length) legend.push(`<span style="color:#ff9800">┄ усреднения: ${dcas.length}</span>`);
+if (sl) { line(sl, "#ef5350", "Стоп", 0, 2); legend.push(`<span style="color:#ef5350">━ стоп ${fmt(sl)}</span>`); }
+if (liq) { line(liq, "#b71c1c", "Ликвидация", 1, 1); legend.push(`<span style="color:#e57373">┈ ликвидация ${fmt(liq)}</span>`); }
+document.getElementById("legend").innerHTML = legend.join("<br>");
+
+// свечи: история с публичного API Binance Futures, дальше онлайн через websocket (без нагрузки на бота)
+const tz = -new Date().getTimezoneOffset() * 60;
+const toBar = (k) => ({ time: Math.floor(k[0] / 1000) + tz, open: +k[1], high: +k[2], low: +k[3], close: +k[4] });
+let ws = null;
+
+function showPrice(p) {
+  let txt = fmt(p);
+  if (entry && side) {
+    const pct = (side === "long" ? p / entry - 1 : 1 - p / entry) * 100;
+    txt += ` <span style="color:${pct >= 0 ? "#26a69a" : "#ef5350"}">${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%</span>`;
+  }
+  document.getElementById("price").innerHTML = txt;
+}
+
+async function load() {
+  document.querySelectorAll(".tf").forEach((b) => b.classList.toggle("on", b.dataset.tf === tf));
+  if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  try {
+    const r = await fetch(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${tf}&limit=500`);
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const bars = (await r.json()).map(toBar);
+    series.setData(bars);
+    if (bars.length) showPrice(bars[bars.length - 1].close);
+    document.getElementById("err").style.display = "none";
+  } catch (e) {
+    const err = document.getElementById("err");
+    err.textContent = "Не удалось загрузить свечи с Binance: " + e.message;
+    err.style.display = "block";
+    return;
+  }
+  connect();
+}
+
+function connect() {
+  ws = new WebSocket(`wss://fstream.binance.com/ws/${sym.toLowerCase()}@kline_${tf}`);
+  ws.onmessage = (m) => {
+    const k = JSON.parse(m.data).k;
+    if (!k) return;
+    series.update({ time: Math.floor(k.t / 1000) + tz, open: +k.o, high: +k.h, low: +k.l, close: +k.c });
+    showPrice(+k.c);
+  };
+  ws.onclose = () => setTimeout(connect, 3000);
+}
+
+document.querySelectorAll(".tf").forEach((b) => b.addEventListener("click", () => { tf = b.dataset.tf; load(); }));
+load();
+</script>
+</body>
+</html>
