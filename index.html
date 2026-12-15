@@ -29,6 +29,7 @@
   <button class="tf" data-tf="15m">15м</button>
   <button class="tf" data-tf="1h">1ч</button>
   <button class="tf" data-tf="4h">4ч</button>
+  <button id="fit" class="tf" title="Показать все уровни">📐</button>
 </div>
 <div id="chart"></div>
 <div id="legend"></div>
@@ -71,37 +72,57 @@ const series = chart.addCandlestickSeries({
   priceFormat: { type: "price", precision: prec, minMove: Math.pow(10, -prec) },
 });
 
-// шкала цены охватывает и свечи, и уровни позиции (кроме ликвидации — она обычно далеко), чтобы тейки и стоп были видны
+// шкала цены: свечи + близкие уровни. Дальний уровень (например, стоп далеко) не сжимает свечи в полоску:
+// он остаётся в легенде со стрелкой «за экраном». Кнопка 📐 — показать все уровни (кроме ликвидации).
 const levels = [entry, sl, ...tps, ...dcas].filter(Boolean);
-if (levels.length) {
-  series.applyOptions({
-    autoscaleInfoProvider: (orig) => {
-      const r = orig();
-      if (!r || !r.priceRange) return r;
-      r.priceRange.minValue = Math.min(r.priceRange.minValue, ...levels);
-      r.priceRange.maxValue = Math.max(r.priceRange.maxValue, ...levels);
-      return r;
-    },
-  });
-}
+let showAll = false;
+let hidden = new Set();
+series.applyOptions({
+  autoscaleInfoProvider: (orig) => {
+    const r = orig();
+    if (!r || !r.priceRange || !levels.length) return r;
+    let lo = r.priceRange.minValue, hi = r.priceRange.maxValue;
+    const h = Math.max(hi - lo, hi * 0.02);  // высота свечей (не меньше 2% цены)
+    const near = showAll ? levels : levels.filter((v) => v >= lo - h && v <= hi + h);
+    if (near.length) { lo = Math.min(lo, ...near); hi = Math.max(hi, ...near); }
+    const now = new Set(levels.filter((v) => !near.includes(v)));
+    if ([...now].join() !== [...hidden].join()) { hidden = now; drawLegend(); }
+    r.priceRange.minValue = lo; r.priceRange.maxValue = hi;
+    return r;
+  },
+});
+document.getElementById("fit").addEventListener("click", (e) => {
+  showAll = !showAll;
+  e.currentTarget.classList.toggle("on", showAll);
+  chart.priceScale("right").applyOptions({ autoScale: true });
+});
 
 // линии позиции
-const legend = [];
+const legend = [];  // [цена или null, html]
 const line = (price, color, title, style = 0, width = 2) => {
   series.createPriceLine({ price, color, lineWidth: width, lineStyle: style, axisLabelVisible: true, title });
 };
 const fmt = (v) => v.toFixed(prec);
-if (entry) { line(entry, "#2962ff", "Вход", 0, 2); legend.push(`<span style="color:#5b8cff">━ вход ${fmt(entry)}</span>`); }
+if (entry) { line(entry, "#2962ff", "Вход", 0, 2); legend.push([entry, `<span style="color:#5b8cff">━ вход ${fmt(entry)}</span>`]); }
 tps.forEach((p, i) => {
   const done = i < taken;
   line(p, done ? "#787b86" : "#26a69a", `${done ? "✅ " : ""}TP${i + 1}`, done ? 2 : 0, 2);
-  legend.push(`<span style="color:${done ? "#9598a1" : "#26a69a"}">━ TP${i + 1} ${fmt(p)}${done ? " взят" : ""}</span>`);
+  legend.push([p, `<span style="color:${done ? "#9598a1" : "#26a69a"}">━ TP${i + 1} ${fmt(p)}${done ? " взят" : ""}</span>`]);
 });
-dcas.forEach((p, i) => { line(p, "#ff9800", `DCA${i + 1}`, 2, 1); });
-if (dcas.length) legend.push(`<span style="color:#ff9800">┄ усреднения: ${dcas.length}</span>`);
-if (sl) { line(sl, "#ef5350", "Стоп", 0, 2); legend.push(`<span style="color:#ef5350">━ стоп ${fmt(sl)}</span>`); }
-if (liq) { line(liq, "#b71c1c", "Ликвидация", 1, 1); legend.push(`<span style="color:#e57373">┈ ликвидация ${fmt(liq)}</span>`); }
-document.getElementById("legend").innerHTML = legend.join("<br>");
+dcas.forEach((p, i) => {
+  line(p, "#ff9800", `DCA${i + 1}`, 2, 1);
+  legend.push([p, `<span style="color:#ff9800">┄ DCA${i + 1} ${fmt(p)}</span>`]);
+});
+if (sl) { line(sl, "#ef5350", "Стоп", 0, 2); legend.push([sl, `<span style="color:#ef5350">━ стоп ${fmt(sl)}</span>`]); }
+if (liq) { line(liq, "#b71c1c", "Ликвидация", 1, 1); legend.push([liq, `<span style="color:#e57373">┈ ликвидация ${fmt(liq)}</span>`]); }
+let lastClose = entry || 0;
+function drawLegend() {
+  document.getElementById("legend").innerHTML = legend.map(([p, html]) => {
+    const off = p !== null && (hidden.has(p) || p === liq);
+    return off ? `${html} <span style="color:#787b86">${p > lastClose ? "↑" : "↓"} за экраном</span>` : html;
+  }).join("<br>");
+}
+drawLegend();
 
 // свечи: история с публичного API Binance Futures, дальше онлайн через websocket (без нагрузки на бота)
 const tz = -new Date().getTimezoneOffset() * 60;
@@ -109,6 +130,7 @@ const toBar = (k) => ({ time: Math.floor(k[0] / 1000) + tz, open: +k[1], high: +
 let ws = null;
 
 function showPrice(p) {
+  lastClose = p;
   let txt = fmt(p);
   if (entry && side) {
     const pct = (side === "long" ? p / entry - 1 : 1 - p / entry) * 100;
@@ -118,7 +140,7 @@ function showPrice(p) {
 }
 
 async function load() {
-  document.querySelectorAll(".tf").forEach((b) => b.classList.toggle("on", b.dataset.tf === tf));
+  document.querySelectorAll(".tf[data-tf]").forEach((b) => b.classList.toggle("on", b.dataset.tf === tf));
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
   try {
     const r = await fetch(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${tf}&limit=500`);
@@ -147,7 +169,7 @@ function connect() {
   ws.onclose = () => setTimeout(connect, 3000);
 }
 
-document.querySelectorAll(".tf").forEach((b) => b.addEventListener("click", () => { tf = b.dataset.tf; load(); }));
+document.querySelectorAll(".tf[data-tf]").forEach((b) => b.addEventListener("click", () => { tf = b.dataset.tf; load(); }));
 load();
 </script>
 </body>
