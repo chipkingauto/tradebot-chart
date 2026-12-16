@@ -72,6 +72,13 @@ const series = chart.addCandlestickSeries({
   priceFormat: { type: "price", precision: prec, minMove: Math.pow(10, -prec) },
 });
 
+// объёмы — гистограмма внизу (своя шкала, нижние ~20% высоты), цвет по свече; свечи — над ними
+const volume = chart.addHistogramSeries({ priceFormat: { type: "volume" }, priceScaleId: "vol", lastValueVisible: false, priceLineVisible: false });
+chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.08, bottom: 0.22 } });
+const UPV = "rgba(38,166,154,0.45)", DNV = "rgba(239,83,80,0.45)";
+const toVol = (t, o, c, v) => ({ time: t, value: v, color: c >= o ? UPV : DNV });
+
 // шкала цены: свечи + близкие уровни. Дальний уровень (например, стоп далеко) не сжимает свечи в полоску:
 // он остаётся в легенде со стрелкой «за экраном». Кнопка 📐 — показать все уровни (кроме ликвидации).
 const levels = [entry, sl, ...tps, ...dcas].filter(Boolean);
@@ -145,8 +152,10 @@ async function load() {
   try {
     const r = await fetch(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${tf}&limit=500`);
     if (!r.ok) throw new Error("HTTP " + r.status);
-    const bars = (await r.json()).map(toBar);
+    const raw = await r.json();
+    const bars = raw.map(toBar);
     series.setData(bars);
+    volume.setData(raw.map((k, i) => toVol(bars[i].time, +k[1], +k[4], +k[5])));
     if (bars.length) showPrice(bars[bars.length - 1].close);
     document.getElementById("err").style.display = "none";
   } catch (e) {
@@ -163,7 +172,9 @@ function connect() {
   ws.onmessage = (m) => {
     const k = JSON.parse(m.data).k;
     if (!k) return;
-    series.update({ time: Math.floor(k.t / 1000) + tz, open: +k.o, high: +k.h, low: +k.l, close: +k.c });
+    const t = Math.floor(k.t / 1000) + tz;
+    series.update({ time: t, open: +k.o, high: +k.h, low: +k.l, close: +k.c });
+    volume.update(toVol(t, +k.o, +k.c, +k.v));
     showPrice(+k.c);
   };
   ws.onclose = () => setTimeout(connect, 3000);
