@@ -17,7 +17,9 @@
   .tf { background: #1e222d; color: #d1d4dc; border: 0; border-radius: 6px; padding: 5px 7px; font-size: 12px; flex: none; }
   .tf.on { background: #2962ff; color: #fff; }
   #chart { position: absolute; top: 40px; left: 0; right: 0; bottom: 0; }
-  #legend { position: absolute; left: 6px; top: 46px; z-index: 5; font-size: 11px; line-height: 1.5; background: rgba(19,23,34,.75); padding: 4px 6px; border-radius: 6px; pointer-events: none; }
+  #legend { position: absolute; left: 6px; top: 46px; z-index: 5; font-size: 10.5px; line-height: 1.45; max-width: 58%; background: rgba(19,23,34,.82); padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+  #legend.min .row { display: none; }
+  #legend .hint { color: #787b86; }
   #err { position: absolute; top: 50%; width: 100%; text-align: center; color: #ef5350; display: none; }
 </style>
 </head>
@@ -44,6 +46,15 @@ const sym = (q.get("s") || "BTCUSDT").toUpperCase().replace(/[^A-Z0-9]/g, "");
 const side = q.get("side") === "short" ? "short" : (q.get("side") === "long" ? "long" : null);
 const entry = num("e"), sl = num("sl"), liq = num("liq"), taken = parseInt(q.get("th") || "0", 10) || 0;
 const tps = list("tp"), dcas = list("dca");
+// подписи уровней от бота: % от средней, какая часть позиции закроется, коэффициент и сумма усреднения
+const names = (k) => (q.get(k) || "").split("|").map((x) => x.trim());
+const tpn = names("tpn"), dcn = names("dcn"), sln = (q.get("sln") || "").trim();
+// прошедшие события сделки: E вход, D усреднение, R усреднение перед стопом, T частичный тейк — «D1_unix_цена_доп»
+const events = (q.get("ev") || "").split("~").map((x) => {
+  const [kn, t, p, xx] = x.split("_");
+  const m = /^([EDRT])(\d+)$/.exec(kn || "");
+  return m && +t > 0 ? { k: m[1], n: +m[2], t: +t, p: +p, x: +xx || 0 } : null;
+}).filter(Boolean);
 let tf = ["1m", "5m", "15m", "1h", "4h"].includes(q.get("tf")) ? q.get("tf") : "15m";
 
 const tg = window.Telegram && Telegram.WebApp;
@@ -110,31 +121,60 @@ const line = (price, color, title, style = 0, width = 2) => {
   series.createPriceLine({ price, color, lineWidth: width, lineStyle: style, axisLabelVisible: true, title });
 };
 const fmt = (v) => v.toFixed(prec);
-if (entry) { line(entry, "#2962ff", "Вход", 0, 2); legend.push([entry, `<span style="color:#5b8cff">━ вход ${fmt(entry)}</span>`]); }
+if (entry) { line(entry, "#2962ff", events.some((e) => e.k === "D" || e.k === "R") ? "Средняя" : "Вход", 0, 2); legend.push([entry, `<span style="color:#5b8cff">━ вход ${fmt(entry)}</span>`]); }
 tps.forEach((p, i) => {
   const done = i < taken;
-  line(p, done ? "#787b86" : "#26a69a", `${done ? "✅ " : ""}TP${i + 1}`, done ? 2 : 0, 2);
-  legend.push([p, `<span style="color:${done ? "#9598a1" : "#26a69a"}">━ TP${i + 1} ${fmt(p)}${done ? " взят" : ""}</span>`]);
+  const nm = tpn[i] ? ` ${tpn[i]}` : "";
+  line(p, done ? "#787b86" : "#26a69a", `${done ? "✅ " : ""}TP${i + 1}${nm}`, done ? 2 : 0, 2);
+  legend.push([p, `<span style="color:${done ? "#9598a1" : "#26a69a"}">━ TP${i + 1} ${fmt(p)}${nm}${done ? " · взят" : ""}</span>`]);
 });
 dcas.forEach((p, i) => {
-  line(p, "#ff9800", `DCA${i + 1}`, 2, 1);
-  legend.push([p, `<span style="color:#ff9800">┄ DCA${i + 1} ${fmt(p)}</span>`]);
+  const nm = dcn[i] || `№${i + 1}`;
+  line(p, "#ff9800", `DCA ${nm}`, 2, 1);
+  legend.push([p, `<span style="color:#ff9800">┄ DCA ${fmt(p)} ${nm}</span>`]);
 });
-if (sl) { line(sl, "#ef5350", "Стоп", 0, 2); legend.push([sl, `<span style="color:#ef5350">━ стоп ${fmt(sl)}</span>`]); }
+if (sl) {
+  line(sl, "#ef5350", `Стоп${sln ? " " + sln : ""}`, 0, 2);
+  legend.push([sl, `<span style="color:#ef5350">━ стоп ${fmt(sl)}${sln ? " " + sln : ""}</span>`]);
+}
 if (liq) { line(liq, "#b71c1c", "Ликвидация", 1, 1); legend.push([liq, `<span style="color:#e57373">┈ ликвидация ${fmt(liq)}</span>`]); }
 let lastClose = entry || 0;
 function drawLegend() {
-  document.getElementById("legend").innerHTML = legend.map(([p, html]) => {
+  const el = document.getElementById("legend");
+  const rows = legend.map(([p, html]) => {
     const off = p !== null && (hidden.has(p) || p === liq);
-    return off ? `${html} <span style="color:#787b86">${p > lastClose ? "↑" : "↓"} за экраном</span>` : html;
-  }).join("<br>");
+    return `<div class="row">${off ? `${html} <span class="hint">${p > lastClose ? "↑" : "↓"} за экраном</span>` : html}</div>`;
+  }).join("");
+  el.innerHTML = `<div class="hint">${el.classList.contains("min") ? "▸ уровни" : "▾ уровни (тап — свернуть)"}</div>` + rows;
 }
+document.getElementById("legend").addEventListener("click", (e) => { e.currentTarget.classList.toggle("min"); drawLegend(); });
 drawLegend();
 
 // свечи: история с публичного API Binance Futures, дальше онлайн через websocket (без нагрузки на бота)
 const tz = -new Date().getTimezoneOffset() * 60;
 const toBar = (k) => ({ time: Math.floor(k[0] / 1000) + tz, open: +k[1], high: +k[2], low: +k[3], close: +k[4] });
 let ws = null;
+const TF_SEC = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400 };
+
+// метки событий на свечах: на какой свече был вход, усреднения, частичные тейки
+function setMarkers(firstBarTime) {
+  const step = TF_SEC[tf];
+  const up = side !== "short";  // покупки лонга — под свечой, продажи — над свечой (для шорта наоборот)
+  const marks = events.map((e) => {
+    const time = Math.floor(e.t / step) * step + tz;
+    if (time < firstBarTime) return null;  // событие старше загруженных свечей
+    const px = fmt(e.p);
+    if (e.k === "E") return { time, position: up ? "belowBar" : "aboveBar", shape: up ? "arrowUp" : "arrowDown",
+                              color: "#2962ff", text: `Вход ${px}` };
+    if (e.k === "D") return { time, position: up ? "belowBar" : "aboveBar", shape: "circle",
+                              color: "#ff9800", text: `DCA${e.n} ${px}${e.x ? " +" + Math.round(e.x) + "$" : ""}` };
+    if (e.k === "R") return { time, position: up ? "belowBar" : "aboveBar", shape: "circle",
+                              color: "#ab47bc", text: `🛟${e.n} ${px}${e.x ? " +" + Math.round(e.x) + "$" : ""}` };
+    return { time, position: up ? "aboveBar" : "belowBar", shape: "square",
+             color: "#26a69a", text: `TP${e.n} ${px}${e.x ? " −" + (+e.x).toFixed(0) + "%" : ""}` };
+  }).filter(Boolean).sort((a, b) => a.time - b.time);
+  series.setMarkers(marks);
+}
 
 function showPrice(p) {
   lastClose = p;
@@ -156,6 +196,19 @@ async function load() {
     const bars = raw.map(toBar);
     series.setData(bars);
     volume.setData(raw.map((k, i) => toVol(bars[i].time, +k[1], +k[4], +k[5])));
+    if (bars.length) {
+      setMarkers(bars[0].time);
+      // открыть график так, чтобы была видна свеча входа (но не больше ~200 свечей, чтобы не мельчить)
+      const ent = events.find((e) => e.k === "E");
+      if (ent) {
+        const t0 = Math.floor(ent.t / TF_SEC[tf]) * TF_SEC[tf] + tz;
+        const idx = bars.findIndex((b) => b.time >= t0);
+        if (idx >= 0) {
+          const from = Math.max(idx - 15, bars.length - 200, 0);
+          chart.timeScale().setVisibleLogicalRange({ from, to: bars.length + 3 });
+        }
+      }
+    }
     if (bars.length) showPrice(bars[bars.length - 1].close);
     document.getElementById("err").style.display = "none";
   } catch (e) {
