@@ -248,7 +248,8 @@ async function load() {
 }
 
 function connect() {
-  ws = new WebSocket(`wss://fstream.binance.com/ws/${sym.toLowerCase()}@kline_${tf}`);
+  // Binance перенёс рыночные потоки фьючерсов на /market/ (старый /ws/ подключается, но молчит)
+  ws = new WebSocket(`wss://fstream.binance.com/market/ws/${sym.toLowerCase()}@kline_${tf}`);
   ws.onmessage = (m) => {
     const k = JSON.parse(m.data).k;
     if (!k) return;
