@@ -120,7 +120,7 @@ if (!end) {
     const icon = o ? o[0] : `${done ? "✅" : "🎯"}${++tpNo}`;
     const text = o ? o[1] : nm;
     addLevel(p, icon, done ? "#9598a1" : (o ? "#4dd0e1" : "#26a69a"), `${text}${done ? " · взят" : ""}`,
-             `${icon} ${text}`, done || o ? 2 : 0, 2);
+             o ? text : `${icon} ${text}`, done || o ? 2 : 0, 2);  // ⚖️/↩️ (с FE0F) ломают подпись на шкале
   });
   let dcNo = 0;
   dcas.forEach((p, i) => {
@@ -128,7 +128,7 @@ if (!end) {
     const o = own(nm);
     const icon = o ? o[0] : `➕${++dcNo}`;
     const text = o ? o[1] : nm;
-    addLevel(p, icon, "#ff9800", text, `${icon} ${text}`, 2, 1);
+    addLevel(p, icon, "#ff9800", text, o ? `безуб. ${text}` : `${icon} ${text}`, 2, 1);
   });
   if (sl) addLevel(sl, "🛑", "#ef5350", sln, `🛑 ${sln}`, 0, 2);
   if (liq) addLevel(liq, "💀", "#e57373", "ликвидация", "💀", 1, 1, true);
