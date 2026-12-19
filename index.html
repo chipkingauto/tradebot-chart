@@ -40,7 +40,7 @@
 <script>
 // Параметры из ссылки бота (ключей и данных аккаунта здесь нет — только цены):
 //  s=PEPEUSDT side=long|short e=средняя  tp=…  th=взято тейков  sl=…  dca=…  liq=…  tf=15m
-//  tpn/dcn/sln — подписи уровней через «|»;  ev — прошедшие события «D1_unix_цена_доп» через «~»
+//  tpo=взято тейков (номера оставшихся)  tpn/dcn/sln — подписи уровней через «|»;  ev — прошедшие события «D1_unix_цена_доп» через «~»
 //  end=unix — закрытая сделка: график до момента выхода, без онлайна
 const q = new URLSearchParams(location.search);
 const num = (k) => { const v = parseFloat(q.get(k)); return isFinite(v) && v > 0 ? v : null; };
@@ -49,6 +49,7 @@ const names = (k) => (q.get(k) || "").split("|").map((x) => x.trim());
 const sym = (q.get("s") || "BTCUSDT").toUpperCase().replace(/[^A-Z0-9]/g, "");
 const side = q.get("side") === "short" ? "short" : (q.get("side") === "long" ? "long" : null);
 const entry = num("e"), sl = num("sl"), liq = num("liq"), taken = parseInt(q.get("th") || "0", 10) || 0;
+const tpOff = parseInt(q.get("tpo") || "0", 10) || 0;  // сколько тейков уже взято: номера оставшихся
 const tps = list("tp"), dcas = list("dca");
 const tpn = names("tpn"), dcn = names("dcn"), sln = (q.get("sln") || "").trim();
 const end = parseInt(q.get("end") || "0", 10) || 0;  // закрытая сделка
@@ -109,15 +110,25 @@ const addLevel = (p, icon, color, text, axisTitle, style = 0, width = 2, far = f
 const averaged = events.some((e) => e.k === "D" || e.k === "R");
 if (entry) addLevel(entry, "🔵", "#5b8cff", averaged ? "средняя" : "вход", averaged ? "🔵 средняя" : "🔵");
 if (!end) {
+  // подпись может начинаться со своего значка: «⚖️ безубыток +0.2%», «↩️ возврат …», «📈 трейлинг …», «🛡 разворот …»
+  const own = (nm) => { const m = nm.match(/^([^\d+\-−\s(][^\s]*)\s+(.*)$/u); return m ? [m[1], m[2]] : null; };
+  let tpNo = tpOff;
   tps.forEach((p, i) => {
     const done = i < taken;
     const nm = tpn[i] || "";
-    addLevel(p, `${done ? "✅" : "🎯"}${i + 1}`, done ? "#9598a1" : "#26a69a", `${nm}${done ? " · взят" : ""}`,
-             `${done ? "✅" : "🎯"}${i + 1} ${nm}`, done ? 2 : 0, 2);
+    const o = own(nm);
+    const icon = o ? o[0] : `${done ? "✅" : "🎯"}${++tpNo}`;
+    const text = o ? o[1] : nm;
+    addLevel(p, icon, done ? "#9598a1" : (o ? "#4dd0e1" : "#26a69a"), `${text}${done ? " · взят" : ""}`,
+             `${icon} ${text}`, done || o ? 2 : 0, 2);
   });
+  let dcNo = 0;
   dcas.forEach((p, i) => {
     const nm = dcn[i] || "";
-    addLevel(p, `➕${i + 1}`, "#ff9800", nm, `➕ ${nm}`, 2, 1);
+    const o = own(nm);
+    const icon = o ? o[0] : `➕${++dcNo}`;
+    const text = o ? o[1] : nm;
+    addLevel(p, icon, "#ff9800", text, `${icon} ${text}`, 2, 1);
   });
   if (sl) addLevel(sl, "🛑", "#ef5350", sln, `🛑 ${sln}`, 0, 2);
   if (liq) addLevel(liq, "💀", "#e57373", "ликвидация", "💀", 1, 1, true);
