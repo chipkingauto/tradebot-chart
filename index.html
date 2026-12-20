@@ -21,6 +21,9 @@
   #legend.min .row { display: none; }
   #legend .hint { color: #787b86; }
   #legend .row.on { background: rgba(41,98,255,.25); border-radius: 4px; }
+  #ls { position: absolute; left: 6px; top: calc(40px + (100% - 40px) * 0.625); z-index: 4; font-size: 11px; pointer-events: none;
+        background: rgba(19,23,34,.8); padding: 2px 6px; border-radius: 5px; font-variant-numeric: tabular-nums; }
+  #ls .a { color: #ffb74d; } #ls .p { color: #42a5f5; } #ls .h { color: #787b86; }
   #err { position: absolute; top: 50%; width: 100%; text-align: center; color: #ef5350; display: none; }
 </style>
 </head>
@@ -38,6 +41,7 @@
 </div>
 <div id="chart"></div>
 <div id="legend"></div>
+<div id="ls"></div>
 <div id="err"></div>
 <script>
 // Параметры из ссылки бота (ключей и данных аккаунта здесь нет — только цены):
@@ -91,7 +95,7 @@ const chart = LightweightCharts.createChart(document.getElementById("chart"), {
   autoSize: true,
   layout: { background: { color: "#131722" }, textColor: "#d1d4dc" },
   grid: { vertLines: { color: "#1e222d" }, horzLines: { color: "#1e222d" } },
-  rightPriceScale: { borderColor: "#2a2e39", scaleMargins: { top: 0.08, bottom: 0.22 } },
+  rightPriceScale: { borderColor: "#2a2e39", scaleMargins: { top: 0.06, bottom: 0.38 } },
   timeScale: { borderColor: "#2a2e39", timeVisible: true, secondsVisible: false },
   crosshair: { mode: 0 },
   localization: { priceFormatter: fmt },
@@ -101,7 +105,52 @@ const series = chart.addCandlestickSeries({
 });
 // объёмы внизу (~20% высоты), цвет по свече
 const volume = chart.addHistogramSeries({ priceFormat: { type: "volume" }, priceScaleId: "vol", lastValueVisible: false, priceLineVisible: false });
-chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.86, bottom: 0 } });
+// ── лонги/шорты толпы (Binance, последние 30 дней): % аккаунтов в лонге и % лонгов в позициях топ-трейдеров
+const lsOpt = { priceScaleId: "ls", lineWidth: 2, lastValueVisible: false, priceLineVisible: false, crosshairMarkerRadius: 3,
+                priceFormat: { type: "custom", formatter: (v) => v.toFixed(0) + "%" } };
+const lsAll = chart.addLineSeries({ ...lsOpt, color: "#ffb74d" });
+const lsTop = chart.addLineSeries({ ...lsOpt, color: "#42a5f5", lineWidth: 1 });
+chart.priceScale("ls").applyOptions({ scaleMargins: { top: 0.65, bottom: 0.16 } });
+lsAll.createPriceLine({ price: 50, color: "#787b86", lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: "" });
+let lsData = [], lsTopData = [];
+const LS_PERIOD = { "1m": "5m", "5m": "5m", "15m": "15m", "1h": "1h", "4h": "4h", "1d": "1d", "1w": "1d" };
+const lsAt = (time) => {  // значение на момент (время свечи с tz): последняя точка не позже
+  let v = null;
+  for (const d of lsData) { if (d.time <= time) v = d.value; else break; }
+  return v;
+};
+function lsText(a, p, hint) {
+  const el = document.getElementById("ls");
+  if (a == null) { el.innerHTML = '<span class="h">👥 лонги/шорты: нет данных (Binance хранит 30 дней)</span>'; return; }
+  el.innerHTML = `👥 <span class="a">лонги ${a.toFixed(0)}% · шорты ${(100 - a).toFixed(0)}%</span>` +
+    (p != null ? ` · <span class="p">топы в лонге ${p.toFixed(0)}%</span>` : "") + (hint ? ` <span class="h">${hint}</span>` : "");
+}
+async function loadLS(endMs) {
+  const per = LS_PERIOD[tf];
+  const q = `symbol=${sym}&period=${per}&limit=500${endMs ? "&endTime=" + endMs : ""}`;
+  const get = (name) => fetch(`https://fapi.binance.com/futures/data/${name}?${q}`).then((r) => (r.ok ? r.json() : [])).catch(() => []);
+  const [a, p] = await Promise.all([get("globalLongShortAccountRatio"), get("topLongShortPositionRatio")]);
+  const conv = (rows) => (Array.isArray(rows) ? rows : []).map((x) => ({ time: Math.floor(+x.timestamp / 1000) + tz, value: +x.longAccount * 100 }))
+    .sort((x, y) => x.time - y.time).filter((x, i, arr) => !i || x.time > arr[i - 1].time);
+  lsData = conv(a); lsTopData = conv(p);
+  lsAll.setData(lsData); lsTop.setData(lsTopData);
+  const la = lsData.at(-1), lp = lsTopData.at(-1);
+  let hint = "";
+  if (lsData.length > 12) {
+    const d = la.value - lsData[lsData.length - 13].value;
+    hint = Math.abs(d) >= 0.5 ? `${d > 0 ? "↑" : "↓"}${Math.abs(d).toFixed(1)} за 12 свечей` : "";
+  }
+  lsText(la ? la.value : null, lp ? lp.value : null, hint);
+  if (firstBar) setMarkers(firstBar);
+}
+chart.subscribeCrosshairMove((prm) => {
+  if (!lsData.length) return;
+  const a = prm.time ? prm.seriesData.get(lsAll) : null;
+  if (a) { const p = prm.seriesData.get(lsTop); lsText(a.value, p ? p.value : null, ""); }
+  else lsText(lsData.at(-1).value, lsTopData.length ? lsTopData.at(-1).value : null, "");
+});
+let firstBar = 0, lsTimer = null;
 const UPV = "rgba(38,166,154,0.45)", DNV = "rgba(239,83,80,0.45)";
 const toVol = (t, o, c, v) => ({ time: t, value: v, color: c >= o ? UPV : DNV });
 
@@ -189,13 +238,15 @@ drawLegend();
 const tz = -new Date().getTimezoneOffset() * 60;
 const toBar = (k) => ({ time: Math.floor(k[0] / 1000) + tz, open: +k[1], high: +k[2], low: +k[3], close: +k[4] });
 function setMarkers(firstBarTime) {
+  firstBar = firstBarTime;
   const step = TF_SEC[tf];
   const up = side !== "short";
   const buy = up ? "belowBar" : "aboveBar", sell = up ? "aboveBar" : "belowBar";
   const marks = events.map((e) => {
     const time = barStart(e.t, step) + tz;
     if (time < firstBarTime) return null;
-    const px = fmt(e.p);
+    const c = lsAt(time), cr = c == null ? "" : ` 👥${Math.round(c)}%`;
+    const px = fmt(e.p) + cr;
     if (e.k === "E") return { time, position: buy, shape: up ? "arrowUp" : "arrowDown", color: "#2962ff", text: `🔵 ${px}` };
     if (e.k === "D") return { time, position: buy, shape: "circle", color: "#ff9800", text: `➕${e.n} ${px}${e.x ? " " + usd(e.x, true) : ""}` };
     if (e.k === "R") return { time, position: buy, shape: "circle", color: "#ab47bc", text: `🛟${e.n} ${px}${e.x ? " " + usd(e.x, true) : ""}` };
@@ -221,6 +272,7 @@ let ws = null;
 async function load() {
   document.querySelectorAll(".tf[data-tf]").forEach((b) => b.classList.toggle("on", b.dataset.tf === tf));
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  if (lsTimer) { clearInterval(lsTimer); lsTimer = null; }
   try {
     const step = TF_SEC[tf];
     // закрытая сделка: свечи до выхода (+30 свечей после), иначе — последние 500
@@ -234,6 +286,7 @@ async function load() {
     volume.setData(raw.map((k, i) => toVol(bars[i].time, +k[1], +k[4], +k[5])));
     if (bars.length) {
       setMarkers(bars[0].time);
+      loadLS(endMs);
       // видна свеча входа (и выхода у закрытой), но не больше ~200 свечей
       const ent = events.find((e) => e.k === "E");
       if (ent) {
@@ -259,7 +312,7 @@ async function load() {
     err.style.display = "block";
     return;
   }
-  if (!end) connect();
+  if (!end) { connect(); lsTimer = setInterval(() => loadLS(0), 60000); }
 }
 
 function connect() {
