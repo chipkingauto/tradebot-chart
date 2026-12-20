@@ -122,9 +122,9 @@ const lsAt = (time) => {  // значение на момент (время св
 };
 function lsText(a, p, hint) {
   const el = document.getElementById("ls");
-  if (a == null) { el.innerHTML = '<span class="h">👥 лонги/шорты: нет данных (Binance хранит 30 дней)</span>'; return; }
-  el.innerHTML = `👥 <span class="a">лонги ${a.toFixed(0)}% · шорты ${(100 - a).toFixed(0)}%</span>` +
-    (p != null ? ` · <span class="p">топы в лонге ${p.toFixed(0)}%</span>` : "") + (hint ? ` <span class="h">${hint}</span>` : "");
+  if (a == null) { el.innerHTML = '<span class="h">L/S: нет данных (Binance хранит 30 дней)</span>'; return; }
+  el.innerHTML = `<span class="a">L ${a.toFixed(0)}% · S ${(100 - a).toFixed(0)}%</span>` +
+    (p != null ? ` · <span class="p">TOP L ${p.toFixed(0)}%</span>` : "") + (hint ? ` <span class="h">${hint}</span>` : "");
 }
 async function loadLS(endMs) {
   const per = LS_PERIOD[tf];
@@ -139,7 +139,7 @@ async function loadLS(endMs) {
   let hint = "";
   if (lsData.length > 12) {
     const d = la.value - lsData[lsData.length - 13].value;
-    hint = Math.abs(d) >= 0.5 ? `${d > 0 ? "↑" : "↓"}${Math.abs(d).toFixed(1)} за 12 свечей` : "";
+    hint = Math.abs(d) >= 0.5 ? `L ${d > 0 ? "↑" : "↓"}${Math.abs(d).toFixed(1)}` : "";
   }
   lsText(la ? la.value : null, lp ? lp.value : null, hint);
   if (firstBar) setMarkers(firstBar);
@@ -245,7 +245,7 @@ function setMarkers(firstBarTime) {
   const marks = events.map((e) => {
     const time = barStart(e.t, step) + tz;
     if (time < firstBarTime) return null;
-    const c = lsAt(time), cr = c == null ? "" : ` 👥${Math.round(c)}%`;
+    const c = lsAt(time), cr = c == null ? "" : ` L${Math.round(c)}%`;
     const px = fmt(e.p) + cr;
     if (e.k === "E") return { time, position: buy, shape: up ? "arrowUp" : "arrowDown", color: "#2962ff", text: `🔵 ${px}` };
     if (e.k === "D") return { time, position: buy, shape: "circle", color: "#ff9800", text: `➕${e.n} ${px}${e.x ? " " + usd(e.x, true) : ""}` };
