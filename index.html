@@ -13,7 +13,7 @@
   #title { font-weight: 600; }
   #title .long { color: #26a69a; } #title .short { color: #ef5350; }
   #price { font-variant-numeric: tabular-nums; font-size: 12px; }
-  .tf { background: #1e222d; color: #d1d4dc; border: 0; border-radius: 6px; padding: 5px 7px; font-size: 12px; flex: none; }
+  .tf { background: #1e222d; color: #d1d4dc; border: 0; border-radius: 6px; padding: 5px 5px; font-size: 12px; flex: none; }
   .tf.on { background: #2962ff; color: #fff; }
   #chart { position: absolute; top: 40px; left: 0; right: 0; bottom: 0; }
   #legend { position: absolute; left: 6px; top: 46px; z-index: 5; font-size: 11px; line-height: 1.5; max-width: 60%;
@@ -32,6 +32,8 @@
   <button class="tf" data-tf="15m">15м</button>
   <button class="tf" data-tf="1h">1ч</button>
   <button class="tf" data-tf="4h">4ч</button>
+  <button class="tf" data-tf="1d">1д</button>
+  <button class="tf" data-tf="1w">1н</button>
   <button id="fit" class="tf" title="Показать все уровни">📐</button>
 </div>
 <div id="chart"></div>
@@ -58,8 +60,10 @@ const events = (q.get("ev") || "").split("~").map((x) => {
   const m = /^([EDRTX])(\d+)$/.exec(kn || "");
   return m && +t > 0 ? { k: m[1], n: +m[2], t: +t, p: +p, x: +xx || 0 } : null;
 }).filter(Boolean);
-let tf = ["1m", "5m", "15m", "1h", "4h"].includes(q.get("tf")) ? q.get("tf") : "15m";
-const TF_SEC = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400 };
+let tf = ["1m", "5m", "15m", "1h", "4h", "1d", "1w"].includes(q.get("tf")) ? q.get("tf") : "15m";
+const TF_SEC = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400, "1w": 604800 };
+// начало свечи: недельные у Binance начинаются в понедельник 00:00 UTC (а счёт от 1970 — с четверга)
+const barStart = (t, step) => step === 604800 ? Math.floor((t - 345600) / step) * step + 345600 : Math.floor(t / step) * step;
 
 const tg = window.Telegram && Telegram.WebApp;
 if (tg) { tg.ready(); tg.expand(); }
@@ -189,7 +193,7 @@ function setMarkers(firstBarTime) {
   const up = side !== "short";
   const buy = up ? "belowBar" : "aboveBar", sell = up ? "aboveBar" : "belowBar";
   const marks = events.map((e) => {
-    const time = Math.floor(e.t / step) * step + tz;
+    const time = barStart(e.t, step) + tz;
     if (time < firstBarTime) return null;
     const px = fmt(e.p);
     if (e.k === "E") return { time, position: buy, shape: up ? "arrowUp" : "arrowDown", color: "#2962ff", text: `🔵 ${px}` };
@@ -233,12 +237,12 @@ async function load() {
       // видна свеча входа (и выхода у закрытой), но не больше ~200 свечей
       const ent = events.find((e) => e.k === "E");
       if (ent) {
-        const t0 = Math.floor(ent.t / step) * step + tz;
+        const t0 = barStart(ent.t, step) + tz;
         const idx = bars.findIndex((b) => b.time >= t0);
         if (idx >= 0) {
           let to = bars.length + 3;
           if (end) {
-            const t1 = Math.floor(end / step) * step + tz;
+            const t1 = barStart(end, step) + tz;
             const j = bars.findIndex((b) => b.time >= t1);
             if (j >= 0) to = Math.min(bars.length + 3, j + 12);
           }
