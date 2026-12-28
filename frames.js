@@ -204,5 +204,45 @@
     };
   }
 
-  root.Frames = { featsAt, scoreWith, preStat, volGrowth, flowFeats, fromBinance, H1 };
+  /**
+   * Сигналы на часовых свечах — тем же правилом, что ищет их лаборатория
+   * (backtest/calibrate.py::find_signals). Числа берутся из схемы (поле detect),
+   * здесь только их запасные значения на случай старого файла.
+   *
+   * ch считается ЗАКРЫТИЕ к ЗАКРЫТИЮ за pump_hours (у скринера бота оно
+   * открытие→закрытие, но база лаборатории построена так, и график обязан
+   * совпадать с ней, а не со скринером).
+   *
+   * @param h1 часовые свечи [t, o, h, l, c, оборотUSDT]
+   * @param d  detect из схемы
+   * @returns [{t, kind, ch}] — t это время ЗАКРЫТИЯ свечи, как в базе
+   */
+  function signalsOf(h1, d) {
+    const o = d || {};
+    const hours = +o.pump_hours || 12;
+    const up = o.pump_ch == null ? 15 : +o.pump_ch;
+    const down = o.dump_ch == null ? 15 : +o.dump_ch;
+    const volH = +o.vol_hours || 12;
+    const minVol = (o.min_vol_m == null ? 20 : +o.min_vol_m) * 1e6;
+    const out = [];
+    const last = { pump: -1e18, dump: -1e18 };
+    for (let i = Math.max(hours, volH, 24); i < h1.length; i++) {
+      const back = h1[i - hours][4];
+      if (!back) continue;
+      const ch = (h1[i][4] / back - 1) * 100;
+      let vol = 0;
+      for (let j = i - volH + 1; j <= i; j++) vol += h1[j][5] || 0;
+      if (vol < minVol) continue;
+      const t = h1[i][0] + H1;
+      for (const [kind, ok] of [["pump", ch >= up], ["dump", ch <= -down]]) {
+        if (ok && t - last[kind] >= 24 * H1) {
+          out.push({ t, kind, ch: Math.round(ch * 10) / 10 });
+          last[kind] = t;
+        }
+      }
+    }
+    return out;
+  }
+
+  root.Frames = { featsAt, scoreWith, preStat, volGrowth, flowFeats, fromBinance, signalsOf, H1 };
 })(typeof module !== "undefined" && module.exports ? module.exports : (globalThis.ChartFrames = {}));

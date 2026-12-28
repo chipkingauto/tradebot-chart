@@ -168,13 +168,11 @@ async function loadLS(endMs) {
 // и дальше работает на любой паре. Нет схемы — нет и линии, вместо неё подсказка.
 const SC_KEY = "tradebot_scheme";
 const scEl = document.getElementById("sc");
-const scOpt = { priceScaleId: "sc", lineWidth: 2, color: "#ab47bc", lastValueVisible: false,
-                priceLineVisible: false, crosshairMarkerRadius: 3,
-                priceFormat: { type: "custom", formatter: (v) => (v > 0 ? "+" : "") + v.toFixed(0) } };
-const scLine = chart.addLineSeries(scOpt);
-chart.priceScale("sc").applyOptions({ scaleMargins: { top: 0.38, bottom: 0.40 } });
-scLine.createPriceLine({ price: 0, color: "#787b86", lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: "" });
-let scData = [], scParts = new Map(), scKind = "pump", scBusy = false;
+// Оценка рисуется НЕ линией, а точками на тех свечах, где нашёлся сигнал: рост или падение
+// на порог за окно. Так же, как их видит лаборатория. Линия между сигналами врала бы дважды:
+// показывала бы оценку там, где бот и не смотрит, и прыгала бы на переходе хода через ноль,
+// потому что там меняется весь набор весов — с пампового на дампный.
+let scData = [], scParts = new Map(), scBusy = false;
 
 function scheme() {
   try { return JSON.parse(localStorage.getItem(SC_KEY) || "null"); } catch { return null; }
@@ -185,13 +183,18 @@ function scText(t) {
     scEl.innerHTML = '<span class="h">⚖️ нет схемы — нажми ⚖️ и дай схему: в лаборатории «⚖️ Схема в файл»</span>';
     return;
   }
-  if (!scData.length) { scEl.innerHTML = '<span class="h">⚖️ считаю…</span>'; return; }
-  const pt = t ? scData.find((d) => d.time === t) : scData.at(-1);
-  if (!pt) { scEl.innerHTML = ""; return; }
+  if (scBusy) { scEl.innerHTML = '<span class="h">⚖️ считаю…</span>'; return; }
+  if (!scData.length) {
+    scEl.innerHTML = '<span class="h">⚖️ сигналов на этом куске нет</span>';
+    return;
+  }
+  // под курсором — сигнал этой свечи, если он там есть; иначе последний
+  const pt = (t && scData.find((d) => d.time === t)) || scData.at(-1);
   const parts = scParts.get(pt.time) || [];
   const on = parts.filter((p) => p.pts).sort((a, b) => Math.abs(b.pts) - Math.abs(a.pts)).slice(0, 4);
   const cls = pt.value > 0 ? "p" : pt.value < 0 ? "m" : "w";
-  scEl.innerHTML = `<span class="${cls}">⚖️ ${pt.value > 0 ? "+" : ""}${pt.value}</span>`
+  scEl.innerHTML = `<span class="h">${pt.kind === "pump" ? "🎈 памп" : "📉 дамп"} ${pt.ch > 0 ? "+" : ""}${pt.ch}%</span> `
+    + `<span class="${cls}">⚖️ ${pt.value > 0 ? "+" : ""}${pt.value}</span>`
     + (on.length ? " · " + on.map((p) => `<span class="h">${p.sc.emoji || ""}${p.pts > 0 ? "+" : ""}${p.pts}</span>`).join(" ") : "")
     + (pt.cut ? ` <span class="m">отсечка</span>` : "");
 }
@@ -199,7 +202,7 @@ function scText(t) {
 /** Собрать всё, что нужно рамкам, и посчитать оценку на каждой часовой свече видимого куска. */
 async function loadScore(endMs) {
   const sch = scheme();
-  scLine.setData([]); scData = []; scParts = new Map();
+  scData = []; scParts = new Map();
   if (!sch || scBusy) { scText(); return; }
   scBusy = true;
   try {
@@ -226,22 +229,23 @@ async function loadScore(endMs) {
     const data = ChartFrames.Frames.fromBinance(raw, oiR, lsR, fuR,
                                                 (sch.common && +sch.common.vol_tf) || 1);
     const h1 = data.h1;
-    const set = (sch.scorers || {})[scKind] || {};
-    const win = (set.dir && +set.dir.win) || 4;
+    // 1) где сигналы — тем же правилом, что в лаборатории; числа из схемы, не вбиты
+    const sigs = ChartFrames.Frames.signalsOf(h1, sch.detect);
+    // 2) каждый считаем ЕГО набором весов: вверх ушло — памповый, вниз — дампный
     const pts = [];
-    // считаем по последним суткам с запасом: на 92 днях это тысячи вызовов и секунды ожидания
-    const from = Math.max(48, h1.length - 24 * 14);
-    for (let i = from; i < h1.length; i++) {
-      const t = h1[i][0];
-      const f = ChartFrames.Frames.featsAt(data, t, win);
+    for (const g of sigs) {
+      const set = (sch.scorers || {})[g.kind] || {};
+      if (!(sch.signals && (sch.signals[g.kind] || {}).on)) continue;  // вид выключен в схеме
+      const win = (set.dir && +set.dir.win) || 4;
+      const f = ChartFrames.Frames.featsAt(data, g.t, win);
       if (!f) continue;
       const got = ChartFrames.Frames.scoreWith(set, f);
-      const time = Math.floor(t / 1000) + tz;
-      pts.push({ time, value: got.total, cut: got.cut });
+      const time = Math.floor(g.t / 1000) + tz;
+      pts.push({ time, value: got.total, cut: got.cut, kind: g.kind, ch: g.ch });
       scParts.set(time, got.parts);
     }
     scData = pts.filter((x, i, a) => !i || x.time > a[i - 1].time);
-    scLine.setData(scData.map((x) => ({ time: x.time, value: x.value })));
+    if (firstBar) setMarkers(firstBar);
   } finally {
     scBusy = false;
     scText();
@@ -268,12 +272,11 @@ document.getElementById("scb").onclick = () => {
         throw new Error("браузер не дал сохранить схему (" + q.name + "). " +
                         "Проверь, не запрещены ли этому сайту данные сайтов");
       }
-      scKind = (j.signals && j.signals.dump && j.signals.dump.on && !(j.signals.pump || {}).on) ? "dump" : "pump";
-      const n = Object.keys(((j.scorers || {})[scKind] || {}).s || {}).length;
-      scEl.innerHTML = `<span class="m">⚖️ схема принята: ${scKind}, рамок ${n} — считаю…</span>`;
+      const nOf = (k) => Object.keys(((j.scorers || {})[k] || {}).s || {}).length;
+      const d = j.detect || {};
+      scEl.innerHTML = `<span class="m">⚖️ схема принята: 🎈 ${nOf("pump")} рамок, 📉 ${nOf("dump")}`
+        + (d.pump_hours ? `, сигнал от ${d.pump_ch}% за ${d.pump_hours} ч` : "") + " — считаю…</span>";
       await loadScore();
-      if (!scData.length) scEl.innerHTML =
-        `<span class="bad">⚖️ схема принята, но оценка не посчиталась: биржа не дала данных по ${sym}</span>`;
     } catch (e) {
       // крупно и красным: прошлую версию этой надписи было легко не заметить
       scEl.innerHTML = `<span class="bad">⚖️ ${String(e.message || e)}</span>`;
@@ -407,7 +410,19 @@ function setMarkers(firstBarTime) {
     if (e.k === "M") return { time, position: sell, shape: "arrowUp", color: "#e3b341",
       text: `🏃 цель → ${e.y || "?"}%${e.x ? " (оценка " + (e.x > 0 ? "+" : "") + e.x + ")" : ""}` };
     return { time, position: sell, shape: up ? "arrowDown" : "arrowUp", color: e.x >= 0 ? "#26a69a" : "#ef5350", text: `🏁 ${px} ${usd(e.x, true)}` };
-  }).filter(Boolean).sort((a, b) => a.time - b.time);
+  }).filter(Boolean);
+  // точки оценки: кружок на свече сигнала, сверху для пампа, снизу для дампа
+  for (const d of scData) {
+    if (d.time < firstBarTime) continue;
+    const time = barStart(d.time - tz, step) + tz;
+    const pump = d.kind === "pump";
+    marks.push({
+      time, position: pump ? "aboveBar" : "belowBar", shape: "circle",
+      color: d.value > 0 ? "#26a69a" : d.value < 0 ? "#ef5350" : "#787b86",
+      text: `${pump ? "🎈" : "📉"}${d.ch > 0 ? "+" : ""}${d.ch}% ⚖️${d.value > 0 ? "+" : ""}${d.value}${d.cut ? " ✂️" : ""}`,
+    });
+  }
+  marks.sort((a, b) => a.time - b.time);
   series.setMarkers(marks);
 }
 
