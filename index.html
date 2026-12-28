@@ -107,7 +107,7 @@ const chart = LightweightCharts.createChart(document.getElementById("chart"), {
   autoSize: true,
   layout: { background: { color: "#131722" }, textColor: "#d1d4dc" },
   grid: { vertLines: { color: "#1e222d" }, horzLines: { color: "#1e222d" } },
-  rightPriceScale: { borderColor: "#2a2e39", scaleMargins: { top: 0.06, bottom: 0.38 } },
+  rightPriceScale: { borderColor: "#2a2e39", scaleMargins: { top: 0.04, bottom: 0.46 } },
   timeScale: { borderColor: "#2a2e39", timeVisible: true, secondsVisible: false },
   crosshair: { mode: 0 },
   localization: { priceFormatter: fmt },
@@ -117,13 +117,13 @@ const series = chart.addCandlestickSeries({
 });
 // объёмы внизу (~20% высоты), цвет по свече
 const volume = chart.addHistogramSeries({ priceFormat: { type: "volume" }, priceScaleId: "vol", lastValueVisible: false, priceLineVisible: false });
-chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.86, bottom: 0 } });
+chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.88, bottom: 0 } });
 // ── лонги/шорты толпы (Binance, последние 30 дней): % аккаунтов в лонге и % лонгов в позициях топ-трейдеров
 const lsOpt = { priceScaleId: "ls", lineWidth: 2, lastValueVisible: false, priceLineVisible: false, crosshairMarkerRadius: 3,
                 priceFormat: { type: "custom", formatter: (v) => v.toFixed(0) + "%" } };
 const lsAll = chart.addLineSeries({ ...lsOpt, color: "#ffb74d" });
 const lsTop = chart.addLineSeries({ ...lsOpt, color: "#42a5f5", lineWidth: 1 });
-chart.priceScale("ls").applyOptions({ scaleMargins: { top: 0.65, bottom: 0.16 } });
+chart.priceScale("ls").applyOptions({ scaleMargins: { top: 0.72, bottom: 0.14 } });
 lsAll.createPriceLine({ price: 50, color: "#787b86", lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: "" });
 let lsData = [], lsTopData = [];
 const LS_PERIOD = { "1m": "5m", "5m": "5m", "15m": "15m", "1h": "1h", "4h": "4h", "1d": "1d", "1w": "1d" };
@@ -173,6 +173,21 @@ const scEl = document.getElementById("sc");
 // показывала бы оценку там, где бот и не смотрит, и прыгала бы на переходе хода через ноль,
 // потому что там меняется весь набор весов — с пампового на дампный.
 let scData = [], scParts = new Map(), scBusy = false;
+let scLineData = [], scRange = 4;   // scRange — полуразмах шкалы, см. ниже
+
+// Линия идёт своей полосой под ценой, не поверх свечей. Шкала у неё прибита к ±scRange,
+// иначе один всплеск до +12 прижимает всё остальное к нулю и линия становится нечитаемой.
+// scRange берётся от 95-го процентиля модуля оценки: редкие выбросы упираются в край полосы,
+// зато обычный ход виден.
+const scLine = chart.addLineSeries({
+  priceScaleId: "sc", lineWidth: 2, color: "#ab47bc", lastValueVisible: false,
+  priceLineVisible: false, crosshairMarkerRadius: 3,
+  priceFormat: { type: "custom", formatter: (v) => (v > 0 ? "+" : "") + v.toFixed(0) },
+  autoscaleInfoProvider: () => ({ priceRange: { minValue: -scRange, maxValue: scRange } }),
+});
+chart.priceScale("sc").applyOptions({ scaleMargins: { top: 0.56, bottom: 0.30 } });
+scLine.createPriceLine({ price: 0, color: "#787b86", lineWidth: 1, lineStyle: 2,
+                         axisLabelVisible: true, title: "" });
 
 function scheme() {
   try { return JSON.parse(localStorage.getItem(SC_KEY) || "null"); } catch { return null; }
@@ -184,17 +199,21 @@ function scText(t) {
     return;
   }
   if (scBusy) { scEl.innerHTML = '<span class="h">⚖️ считаю…</span>'; return; }
-  if (!scData.length) {
-    scEl.innerHTML = '<span class="h">⚖️ сигналов на этом куске нет</span>';
+  if (!scLineData.length && !scData.length) {
+    scEl.innerHTML = '<span class="h">⚖️ оценка не посчиталась: биржа не дала данных</span>';
     return;
   }
-  // под курсором — сигнал этой свечи, если он там есть; иначе последний
-  const pt = (t && scData.find((d) => d.time === t)) || scData.at(-1);
+  // под курсором: сигнал этой свечи, если он тут есть, иначе просто значение линии
+  const sig = t ? scData.find((d) => d.time === t) : null;
+  const pt = sig || (t && scLineData.find((d) => d.time === t)) || scLineData.at(-1) || scData.at(-1);
+  if (!pt) { scEl.innerHTML = ""; return; }
   const parts = scParts.get(pt.time) || [];
   const on = parts.filter((p) => p.pts).sort((a, b) => Math.abs(b.pts) - Math.abs(a.pts)).slice(0, 4);
   const cls = pt.value > 0 ? "p" : pt.value < 0 ? "m" : "w";
-  scEl.innerHTML = `<span class="h">${pt.kind === "pump" ? "🎈 памп" : "📉 дамп"} ${pt.ch > 0 ? "+" : ""}${pt.ch}%</span> `
-    + `<span class="${cls}">⚖️ ${pt.value > 0 ? "+" : ""}${pt.value}</span>`
+  const head = pt.ch != null
+    ? `<span class="h">${pt.kind === "pump" ? "🎈 памп" : "📉 дамп"} ${pt.ch > 0 ? "+" : ""}${pt.ch}% · сигнал</span> `
+    : `<span class="h">${pt.kind === "pump" ? "🎈" : "📉"}</span> `;
+  scEl.innerHTML = head + `<span class="${cls}">⚖️ ${pt.value > 0 ? "+" : ""}${pt.value}</span>`
     + (on.length ? " · " + on.map((p) => `<span class="h">${p.sc.emoji || ""}${p.pts > 0 ? "+" : ""}${p.pts}</span>`).join(" ") : "")
     + (pt.cut ? ` <span class="m">отсечка</span>` : "");
 }
@@ -202,7 +221,7 @@ function scText(t) {
 /** Собрать всё, что нужно рамкам, и посчитать оценку на каждой часовой свече видимого куска. */
 async function loadScore(endMs) {
   const sch = scheme();
-  scData = []; scParts = new Map();
+  scData = []; scParts = new Map(); scLineData = []; scLine.setData([]);
   if (!sch || scBusy) { scText(); return; }
   scBusy = true;
   try {
@@ -245,6 +264,29 @@ async function loadScore(endMs) {
       scParts.set(time, got.parts);
     }
     scData = pts.filter((x, i, a) => !i || x.time > a[i - 1].time);
+
+    // 3) линия фоном: оценка на КАЖДОЙ свече, набором весов по знаку хода за то же окно —
+    // ровно как выбирает бот (autobot.py: kind = "pump" if ch >= 0 else "dump")
+    const hours = (+(sch.detect || {}).pump_hours) || 12;
+    const line = [];
+    const from = Math.max(hours, h1.length - 24 * 14);
+    for (let i = from; i < h1.length; i++) {
+      const back = h1[i - hours][4];
+      if (!back) continue;
+      const kind = h1[i][4] >= back ? "pump" : "dump";
+      const set = (sch.scorers || {})[kind] || {};
+      if (!Object.keys(set.s || {}).length) continue;
+      const f = ChartFrames.Frames.featsAt(data, h1[i][0], (set.dir && +set.dir.win) || 4);
+      if (!f) continue;
+      const got = ChartFrames.Frames.scoreWith(set, f);
+      const time = Math.floor(h1[i][0] / 1000) + tz;
+      line.push({ time, value: got.total, kind });
+      if (!scParts.has(time)) scParts.set(time, got.parts);
+    }
+    scLineData = line.filter((x, i, a) => !i || x.time > a[i - 1].time);
+    const mags = scLineData.map((x) => Math.abs(x.value)).sort((a, b) => a - b);
+    scRange = mags.length ? Math.max(4, Math.ceil(mags[Math.floor(mags.length * 0.95)] || 0)) : 4;
+    scLine.setData(scLineData.map((x) => ({ time: x.time, value: x.value })));
     if (firstBar) setMarkers(firstBar);
   } finally {
     scBusy = false;
