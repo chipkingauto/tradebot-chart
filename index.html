@@ -181,7 +181,7 @@ function scheme() {
 function scText(t) {
   const sch = scheme();
   if (!sch) {
-    scEl.innerHTML = '<span class="h">⚖️ нет схемы — нажми ⚖️ и принеси файл из лаборатории</span>';
+    scEl.innerHTML = '<span class="h">⚖️ нет схемы — нажми ⚖️ и дай схему: в лаборатории «⚖️ Схема в файл»</span>';
     return;
   }
   if (!scData.length) { scEl.innerHTML = '<span class="h">⚖️ считаю…</span>'; return; }
@@ -256,7 +256,10 @@ document.getElementById("scb").onclick = () => {
     try {
       const txt = await f.text();
       const j = JSON.parse(txt);
-      if (!j.scorers) throw new Error("это не схема: в файле нет оценщиков");
+      if (j.kind === "tradebot_lab") throw new Error(
+        "это настройки лаборатории, а не схема. В лаборатории нажми «⚖️ Схема в файл» " +
+        "или возьми data/lab_scheme.json");
+      if (!j.scorers) throw new Error("в файле нет оценщиков — это не схема автобота");
       localStorage.setItem(SC_KEY, txt);
       scKind = (j.signals && j.signals.dump && j.signals.dump.on && !(j.signals.pump || {}).on) ? "dump" : "pump";
       loadScore();
