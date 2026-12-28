@@ -1,0 +1,208 @@
+/* 📐 Рамки для браузера: те же признаки и та же оценка, что считает бот.
+ *
+ * Зачем отдельный файл. Страница графика живёт на GitHub Pages и данные берёт прямо у Binance —
+ * значит считать она должна сама, никакого сервера рядом нет. Это третья реализация формул после
+ * лаборатории (lab.html) и бота (bot/strategy.py), и молча разойтись ей нельзя: тест
+ * tests/test_chart_frames.py прогоняет этот файл в node и сверяет каждое число с питоном на одних
+ * и тех же свечах. Разойдутся — упадёт тест, а не твоя торговля.
+ *
+ * Формулы взяты построчно из боевого кода: признаки из backtest/calibrate.py (features), окно из
+ * bot/strategy.py (pre_stat), рост объёма — vol_growth, поток — flow_feats. Любая правка здесь —
+ * правка там же, и наоборот.
+ *
+ * Свеча везде одна и та же: [время_мс, open, high, low, close, оборот_в_деньгах].
+ */
+(function (root) {
+  "use strict";
+  const H1 = 3600000;
+
+  const med = (a) => (a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : 0);
+  const r1 = (v) => (v === null || v === undefined ? null : Math.round(v * 10) / 10);
+  const r2 = (v) => (v === null || v === undefined ? null : Math.round(v * 100) / 100);
+
+  /** Значение ряда метрик на момент t: последняя точка не позже него. */
+  function at(rows, t, col) {
+    let v = null;
+    for (const r of rows || []) {
+      if (r[0] <= t) v = r[col]; else break;
+    }
+    return v === undefined ? null : v;
+  }
+
+  /** 🌊 Объём и ход цены в окне перед моментом — построчно как pre_stat в bot/strategy.py. */
+  function preStat(h1, tMs, winH) {
+    let rows = h1.filter((k) => k[0] + H1 <= tMs);
+    rows = rows.slice(-14 * 24);
+    const n = rows.length;
+    if (n < 3) return { pvol: null, pramp: null, pch: null };
+    const w = Math.min(Math.max(1, Math.round(winH)), n >> 1);
+    const vol = rows.map((k) => k[5]), px = rows.map((k) => k[4]);
+    let v1 = 0, v2 = 0;
+    for (let i = n - w; i < n; i++) v1 += vol[i];
+    for (let i = n - 2 * w; i < n - w; i++) v2 += vol[i];
+    const sums = [];
+    let run = 0;
+    for (let i = 0; i < n; i++) {
+      run += vol[i];
+      if (i >= w) run -= vol[i - w];
+      if (i >= w - 1) sums.push(run);
+    }
+    const m = med(sums);
+    const base = px[n - w];
+    return { pvol: m > 0 ? r2(v1 / m) : null, pramp: v2 > 0 ? r2(v1 / v2) : null,
+             pch: base ? r2((px[n - 1] / base - 1) * 100) : null };
+  }
+
+  /** 📶 Рост объёма: пробег, сила, ускорение — как vol_growth в bot/strategy.py. */
+  function volGrowth(h1, tMs, tfH, bars) {
+    tfH = tfH || 1; bars = bars || 12;
+    const out = { g_run: 0, g_gain: 0, g_acc: 0 };
+    const need = (bars + 1) * tfH;
+    const hv = [];
+    for (let h = 0; h < need; h++) {
+      let v = 0;
+      for (const k of h1) if (k[0] <= tMs - h * H1 && k[0] > tMs - (h + 1) * H1) v += k[5];
+      hv.push(v);
+    }
+    if (hv.length < need) return out;
+    const seq = [];
+    for (let b = bars; b >= 0; b--) {
+      let v = 0;
+      for (let j = 0; j < tfH; j++) v += hv[b * tfH + j] || 0;
+      seq.push(v);
+    }
+    const rs = [];
+    for (let i = seq.length - 1; i > 0; i--) {
+      if (!(seq[i] > seq[i - 1] && seq[i - 1] > 0)) break;
+      rs.unshift(Math.log(seq[i] / seq[i - 1]));
+    }
+    if (!rs.length) return out;
+    const mean = rs.reduce((a, b) => a + b, 0) / rs.length;
+    out.g_run = rs.length;
+    out.g_gain = (Math.exp(mean) - 1) * 100;
+    out.g_acc = mean > 0 ? rs[rs.length - 1] / mean : 0;
+    return out;
+  }
+
+  /** 🥊🐋💸📉 Кто двигает цену — как flow_feats в bot/strategy.py. */
+  function flowFeats(h1, flow, tMs, funding, winH) {
+    const out = { k_agr: null, k_whale: null, k_fund: null, k_divg: null };
+    if (funding !== null && funding !== undefined) out.k_fund = funding * 100;
+    let cur = null;
+    const past = [];
+    for (const r of flow || []) {
+      if (r[0] > tMs) continue;
+      const size = r[1] > 0 ? r[3] / r[1] : 0;
+      if (r[0] > tMs - 24 * H1) past.push(size);
+      cur = [r[2], r[3], size];
+    }
+    if (cur) {
+      const [taker, quote, size] = cur;
+      if (quote > 0) out.k_agr = (100 * taker) / quote;
+      const prev = past.slice(0, -1).filter((x) => x > 0);
+      if (size > 0 && prev.length) out.k_whale = size / (prev.reduce((a, b) => a + b, 0) / prev.length);
+    }
+    const w = Math.max(1, Math.round(winH || 4));
+    const pastH = h1.filter((k) => k[0] <= tMs);
+    if (pastH.length > 2 * w) {
+      const sum = (a, b) => pastH.slice(a, b).reduce((s, k) => s + k[5], 0);
+      const nowV = sum(pastH.length - w, pastH.length);
+      const prevV = sum(pastH.length - 2 * w, pastH.length - w);
+      const a = pastH[pastH.length - 1][4], b = pastH[pastH.length - 1 - w][4];
+      if (prevV > 0 && b > 0) out.k_divg = (a / b - 1) * 100 - (nowV / prevV - 1) * 100;
+    }
+    return out;
+  }
+
+  /** Все признаки монеты на момент часовой свечи — построчно как features в backtest/calibrate.py. */
+  function featsAt(data, tMs, winH) {
+    const h1 = data.h1 || [];
+    const past = h1.filter((k) => k[0] <= tMs);
+    if (past.length < 48) return null;
+    const px = past[past.length - 1][4];
+    const f = {};
+    const ch = (h) => {
+      const ref = past.filter((k) => k[0] + H1 <= tMs - h * H1);
+      return ref.length ? r1((px / ref[ref.length - 1][4] - 1) * 100) : null;
+    };
+    const week = past.filter((k) => k[0] >= tMs - 7 * 24 * H1);
+    const hi = Math.max(...week.map((k) => k[2])), lo = Math.min(...week.map((k) => k[3]));
+    const q = past.filter((k) => k[0] >= tMs - 90 * 24 * H1);
+    const qHi = q.length ? Math.max(...q.map((k) => k[2])) : 0;
+    const qLo = q.length ? Math.min(...q.map((k) => k[3])) : 0;
+    const near = past.slice(-48);
+    const rng = near.filter((k) => k[1]).map((k) => ((k[2] - k[3]) / k[1]) * 100).sort((a, b) => a - b);
+    const h7 = past.filter((k) => k[0] >= tMs - 7 * 24 * H1).map((k) => k[5]);
+    const h30 = past.filter((k) => k[0] >= tMs - 30 * 24 * H1).map((k) => k[5]);
+    const sigH = past[past.length - 1][5];
+    const day = past.slice(-25, -1).map((k) => k[5]);
+    const daySum = day.reduce((a, b) => a + b, 0);
+
+    f.ch_1h = ch(1); f.ch_4h = ch(4); f.ch_24h = ch(24); f.ch_30d = ch(30 * 24);
+    f.week_pos = hi > lo ? r1(((px - lo) / (hi - lo)) * 100) : null;
+    f.from_week_hi = r1((px / hi - 1) * 100);
+    f.q_days = q.length ? Math.round((tMs - q[0][0]) / (24 * H1)) : 0;
+    f.q_pos = qHi > qLo ? r1(((px - qLo) / (qHi - qLo)) * 100) : null;
+    f.from_q_hi = qHi ? r1((px / qHi - 1) * 100) : null;
+    f.over_q_lo = qLo ? r1((px / qLo - 1) * 100) : null;
+    f.nerv = rng.length ? Math.round(rng[rng.length >> 1] * 1000) / 1000 : null;
+    f.dead = near.length
+      ? Math.round((near.filter((k) => k[1] && (Math.abs(k[4] - k[1]) / k[1]) * 100 < 0.05).length / near.length) * 100)
+      : null;
+    f.nov = near.length ? Math.round((near.filter((k) => !k[5]).length / near.length) * 100) : null;
+    f.v_rec7 = h7.length && Math.max(...h7) ? r2(sigH / Math.max(...h7)) : null;
+    f.v_rec30 = h30.length && Math.max(...h30) ? r2(sigH / Math.max(...h30)) : null;
+    f.v_norm7 = med(h7) ? r1(sigH / med(h7)) : null;
+    f.v_med7 = h7.length ? Math.round(med(h7) * 1000) / 1000 : null;
+    f.vol_x = daySum ? r1(past[past.length - 1][5] / (daySum / day.length)) : null;
+    f.oi_now = at(data.oi, tMs, 1);
+    const oiOld = at(data.oi, tMs - H1, 1);
+    f.oi_1h = f.oi_now && oiOld ? r1((f.oi_now / oiOld - 1) * 100) : null;
+    f.long_all = r1(at(data.ls, tMs, 1));
+
+    Object.assign(f, preStat(h1, tMs + H1, winH || 4));
+    Object.assign(f, volGrowth(h1, tMs, data.volTf || 1, 12));
+    Object.assign(f, flowFeats(h1, data.flow, tMs, at(data.funding, tMs, 1), winH || 4));
+    f.nervK = f.nerv; f.deadF = f.dead; f.twinF = 0;
+    f.force = f.ch_24h === null ? null : Math.abs(f.ch_24h);
+    for (const [k, v] of Object.entries(data.mkt ? data.mkt(tMs) || {} : {})) f["m_" + k] = v;
+    return f;
+  }
+
+  /** ⚖️ Оценка по весам — построчно как Scheme.score в bot/strategy.py. */
+  function scoreWith(set, feat) {
+    const parts = [];
+    let total = 0, cut = null;
+    for (const [key, sc] of Object.entries((set && set.s) || {})) {
+      if (!sc.on) continue;
+      const v = feat[sc.field];
+      if (v === null || v === undefined) { parts.push({ key, sc, v: null, pts: 0 }); continue; }
+      const lo = +sc.lo, hi = +sc.hi;
+      if (sc.cutLo && v < lo) cut = cut || `${sc.label}: ${v} ниже ${lo}`;
+      if (sc.cutHi && v > hi) cut = cut || `${sc.label}: ${v} выше ${hi}`;
+      if (sc.cutMid && v >= lo && v <= hi) cut = cut || `${sc.label}: ${v} между ${lo} и ${hi}`;
+      const w = +sc.w || 0;
+      const pts = v > hi ? w : v < lo ? -w : 0;
+      total += pts;
+      parts.push({ key, sc, v, pts });
+    }
+    return { total, cut, parts };
+  }
+
+  /** Ответы Binance → то, что ждут рамки. Разбор живёт тут, а не на странице: он ломается первым
+   *  при любой правке, и его надо проверять тестом, а не глазами. */
+  function fromBinance(kl, oi, ls, fund, volTf) {
+    const num = (x) => (x === null || x === undefined ? 0 : +x);
+    return {
+      h1: (kl || []).map((k) => [num(k[0]), num(k[1]), num(k[2]), num(k[3]), num(k[4]), num(k[7])]),
+      flow: (kl || []).filter((k) => k && k.length > 10)
+        .map((k) => [num(k[0]), num(k[8]), num(k[10]), num(k[7])]),
+      oi: (oi || []).map((x) => [num(x.timestamp), num(x.sumOpenInterest)]),
+      ls: (ls || []).map((x) => [num(x.timestamp), num(x.longAccount) * 100]),
+      funding: (fund || []).map((x) => [num(x.fundingTime), num(x.fundingRate)]),
+      volTf: volTf || 1,
+    };
+  }
+
+  root.Frames = { featsAt, scoreWith, preStat, volGrowth, flowFeats, fromBinance, H1 };
+})(typeof module !== "undefined" && module.exports ? module.exports : (globalThis.ChartFrames = {}));
