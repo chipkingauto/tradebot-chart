@@ -31,6 +31,7 @@
         max-width: 70%; cursor: pointer; }
   #sc .p { color: #26a69a; } #sc .m { color: #ef5350; } #sc .h { color: #787b86; }
   #sc .w { color: #d1d4dc; }
+  .bad{color:#ff6b6b;font-weight:600}
 </style>
 </head>
 <body>
@@ -255,16 +256,27 @@ document.getElementById("scb").onclick = () => {
     if (!f) return;
     try {
       const txt = await f.text();
+      scEl.innerHTML = `<span class="m">⚖️ читаю ${f.name} (${Math.round(txt.length / 1024)} КБ)…</span>`;
       const j = JSON.parse(txt);
       if (j.kind === "tradebot_lab") throw new Error(
         "это настройки лаборатории, а не схема. В лаборатории нажми «⚖️ Схема в файл» " +
         "или возьми data/lab_scheme.json");
       if (!j.scorers) throw new Error("в файле нет оценщиков — это не схема автобота");
-      localStorage.setItem(SC_KEY, txt);
+      try {
+        localStorage.setItem(SC_KEY, txt);
+      } catch (q) {
+        throw new Error("браузер не дал сохранить схему (" + q.name + "). " +
+                        "Проверь, не запрещены ли этому сайту данные сайтов");
+      }
       scKind = (j.signals && j.signals.dump && j.signals.dump.on && !(j.signals.pump || {}).on) ? "dump" : "pump";
-      loadScore();
+      const n = Object.keys(((j.scorers || {})[scKind] || {}).s || {}).length;
+      scEl.innerHTML = `<span class="m">⚖️ схема принята: ${scKind}, рамок ${n} — считаю…</span>`;
+      await loadScore();
+      if (!scData.length) scEl.innerHTML =
+        `<span class="bad">⚖️ схема принята, но оценка не посчиталась: биржа не дала данных по ${sym}</span>`;
     } catch (e) {
-      scEl.innerHTML = `<span class="m">⚖️ ${String(e.message || e)}</span>`;
+      // крупно и красным: прошлую версию этой надписи было легко не заметить
+      scEl.innerHTML = `<span class="bad">⚖️ ${String(e.message || e)}</span>`;
     }
   };
   inp.click();
