@@ -241,7 +241,7 @@ async function refreshTail() {
     if (!folded.length) return;
     const line = scBase.hourly.concat(tailPoints(scBase, folded));
     line.sort((a, b) => a.time - b.time || (a.min ? 1 : -1));
-    scLineData = line.filter((x, i, a) => !i || x.time > a[i - 1].time);
+    scLineData = onBars(line);
     scLine.setData(scLineData.map((x) => ({ time: x.time, value: x.value })));
     scText();
   } finally {
@@ -258,6 +258,27 @@ function tailPoints(b, folded) {
     scParts.set(time, x.parts);            // на минутах разбор точнее часового — перекрываем
   }
   return out;
+}
+
+/** Положить точки на время свечей: каждой точке — последняя свеча, начавшаяся не позже неё.
+ *
+ *  Оценка считается по минутам, но показать её чаще, чем идут свечи, всё равно негде: на экране
+ *  нет такого места по горизонтали. Зато своя точка между свечами ломает им отрисовку — см.
+ *  barTimes выше. На каждую свечу остаётся ПОСЛЕДНЯЯ по времени оценка, то есть самая свежая.
+ */
+function onBars(pts) {
+  if (!barTimes.length) return [];
+  const out = new Map(), parts = new Map();
+  let i = 0;
+  for (const p of pts.slice().sort((a, b) => a.time - b.time)) {
+    if (p.time < barTimes[0]) continue;
+    while (i + 1 < barTimes.length && barTimes[i + 1] <= p.time) i++;
+    out.set(barTimes[i], { ...p, time: barTimes[i] });
+    const had = scParts.get(p.time);
+    if (had) parts.set(barTimes[i], had);   // разбор под курсором ищется по времени свечи
+  }
+  for (const [t, v] of parts) scParts.set(t, v);
+  return [...out.values()].sort((a, b) => a.time - b.time);
 }
 
 async function loadScore(endMs) {
@@ -304,7 +325,7 @@ async function loadScore(endMs) {
       pts.push({ time, value: got.total, cut: got.cut, kind: g.kind, ch: g.ch });
       scParts.set(time, got.parts);
     }
-    scData = pts.filter((x, i, a) => !i || x.time > a[i - 1].time);
+    scData = onBars(pts);
 
     // 3) линия фоном: оценка на КАЖДОЙ свече, набором весов по знаку хода за то же окно —
     // ровно как выбирает бот (autobot.py: kind = "pump" if ch >= 0 else "dump")
@@ -330,7 +351,7 @@ async function loadScore(endMs) {
     const folded = ChartFrames.Frames.foldMinutes(await tailKlines(endQ));
     if (folded.length) line.push(...tailPoints(scBase, folded));
     line.sort((a, b) => a.time - b.time || (a.min ? 1 : -1));
-    scLineData = line.filter((x, i, a) => !i || x.time > a[i - 1].time);
+    scLineData = onBars(line);
     const mags = scLineData.map((x) => Math.abs(x.value)).sort((a, b) => a - b);
     scRange = mags.length ? Math.max(4, Math.ceil(mags[Math.floor(mags.length * 0.95)] || 0)) : 4;
     scLine.setData(scLineData.map((x) => ({ time: x.time, value: x.value })));
@@ -382,6 +403,11 @@ chart.subscribeCrosshairMove((prm) => {
   else lsText(lsData.at(-1).value, lsTopData.length ? lsTopData.at(-1).value : null, "");
 });
 let firstBar = 0, lsTimer = null;
+// Время свечей, которые сейчас на экране. Линия оценки обязана ложиться ТОЛЬКО на них: все серии
+// делят одну временную шкалу, и каждая лишняя точка добавляет в неё индекс. Видимый диапазон задан
+// в индексах — поэтому чужие точки затаскивают в окно лишние бары, и свечи схлопываются в палочки
+// без тела и фитилей. Считаем оценку как считали, по минутам, а на график кладём по свече.
+let barTimes = [];
 const UPV = "rgba(38,166,154,0.45)", DNV = "rgba(239,83,80,0.45)";
 const toVol = (t, o, c, v) => ({ time: t, value: v, color: c >= o ? UPV : DNV });
 
@@ -541,6 +567,7 @@ async function load() {
     if (!r.ok) throw new Error("HTTP " + r.status);
     const raw = await r.json();
     const bars = raw.map(toBar);
+    barTimes = bars.map((b) => b.time);
     if (!entry && bars.length) setDec(bars[bars.length - 1].close);
     series.setData(bars);
     volume.setData(raw.map((k, i) => toVol(bars[i].time, +k[1], +k[4], +k[5])));
