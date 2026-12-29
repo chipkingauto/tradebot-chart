@@ -191,6 +191,35 @@
 
   /** Ответы Binance → то, что ждут рамки. Разбор живёт тут, а не на странице: он ломается первым
    *  при любой правке, и его надо проверять тестом, а не глазами. */
+  // 📶 Минутные свечи, сложенные в часовые корзины НАРАСТАЮЩИМ итогом: для каждой минуты — как
+  // выглядел бы её час, оборвись он на этой минуте. Нужно, чтобы оценка двигалась чаще раза в час:
+  // монета за час успевает дважды сходить на три процента и забрать тейк со стопом, а рамки роста
+  // объёма, потока и окна считаются по часовой свече и всё это время стоят на месте.
+  //
+  // Бот собирает такой же хвост (bot/autobot.py, _minute_tail), а лаборатория пересчитывает ровно
+  // эти рамки по минутному пути (backtest/lab.html, featOfAt). Корзины выровнены по часам биржи.
+  function foldMinutes(kl) {
+    const num = (x) => (x === null || x === undefined ? 0 : +x);
+    const out = [];
+    let cur = null;
+    for (const k of kl || []) {
+      if (!k || k.length < 11) continue;
+      const t = num(k[0]), h0 = Math.floor(t / H1) * H1;
+      if (!cur || cur.t !== h0) {
+        cur = { t: h0, o: num(k[1]), hi: num(k[2]), lo: num(k[3]), v: 0, n: 0, tb: 0 };
+      } else {
+        cur.hi = Math.max(cur.hi, num(k[2]));
+        cur.lo = Math.min(cur.lo, num(k[3]));
+      }
+      cur.v += num(k[7]);
+      cur.n += num(k[8]);
+      cur.tb += num(k[10]);
+      out.push({ t, row: [cur.t, cur.o, cur.hi, cur.lo, num(k[4]), cur.v],
+                 flow: [cur.t, cur.n, cur.tb, cur.v] });
+    }
+    return out;
+  }
+
   function fromBinance(kl, oi, ls, fund, volTf) {
     const num = (x) => (x === null || x === undefined ? 0 : +x);
     return {
@@ -244,5 +273,38 @@
     return out;
   }
 
-  root.Frames = { featsAt, scoreWith, preStat, volGrowth, flowFeats, fromBinance, signalsOf, H1 };
+  // 📶 Оценка на КАЖДОЙ минуте хвоста. Часовая основа общая, меняется только последняя корзина:
+  // так минутные точки получаются из тех же формул, что и часовые, без второй их копии.
+  // Возвращает [{t, value, kind, parts}] по возрастанию времени.
+  function tailScores(data, folded, sch, hours) {
+    if (!folded || !folded.length) return [];
+    const h1 = data.h1 || [], flow0 = data.flow || [];
+    const cut = folded[0].row[0];
+    const baseH = h1.filter((k) => k[0] < cut);
+    const baseF = flow0.filter((k) => k[0] < cut);
+    const doneH = [], doneF = [], out = [];
+    let prev = null;
+    for (const m of folded) {
+      if (prev && m.row[0] !== prev.row[0]) { doneH.push(prev.row); doneF.push(prev.flow); }
+      prev = m;
+      data.h1 = baseH.concat(doneH, [m.row]);
+      data.flow = baseF.concat(doneF, [m.flow]);
+      const ref = data.h1.filter((k) => k[0] <= m.t - hours * H1);
+      if (!ref.length) continue;
+      // сторону выбираем так же, как бот: вверх ушло — памповый набор, вниз — дампный
+      const kind = m.row[4] >= ref[ref.length - 1][4] ? "pump" : "dump";
+      const set = ((sch || {}).scorers || {})[kind] || {};
+      if (!Object.keys(set.s || {}).length) continue;
+      const f = featsAt(data, m.t, (set.dir && +set.dir.win) || 4);
+      if (!f) continue;
+      const got = scoreWith(set, f);
+      out.push({ t: m.t, value: got.total, kind, parts: got.parts });
+    }
+    data.h1 = h1;
+    data.flow = flow0;
+    return out;
+  }
+
+  root.Frames = { featsAt, scoreWith, preStat, volGrowth, flowFeats, fromBinance, foldMinutes,
+                  tailScores, signalsOf, H1 };
 })(typeof module !== "undefined" && module.exports ? module.exports : (globalThis.ChartFrames = {}));

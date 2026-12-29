@@ -219,6 +219,47 @@ function scText(t) {
 }
 
 /** Собрать всё, что нужно рамкам, и посчитать оценку на каждой часовой свече видимого куска. */
+const TAIL_H = 8;          // сколько последних часов считаем по минутам: столько же берёт бот
+let scBase = null;         // часовая основа последнего расчёта, чтобы хвост обновлять без неё
+let scTimer = null;
+
+const tailKlines = (endQ) => fetch(
+  `https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=1m&limit=${TAIL_H * 60 + 60}${endQ}`
+).then((r) => (r.ok ? r.json() : [])).catch(() => []);
+
+/** 📶 Пересчитать только минутный хвост: часовую основу не трогаем, в сеть уходит один запрос.
+ *
+ *  Без этого линия считалась один раз при загрузке страницы, и правый край стоял, пока её не
+ *  перезагрузишь, — даже с минутными точками. Цена при этом льётся по сокету, а лонги и шорты
+ *  обновляются раз в минуту, так что оценка выглядела единственным, что замерло.
+ */
+async function refreshTail() {
+  if (!scBase || scBusy) return;
+  scBusy = true;
+  try {
+    const folded = ChartFrames.Frames.foldMinutes(await tailKlines(""));
+    if (!folded.length) return;
+    const line = scBase.hourly.concat(tailPoints(scBase, folded));
+    line.sort((a, b) => a.time - b.time || (a.min ? 1 : -1));
+    scLineData = line.filter((x, i, a) => !i || x.time > a[i - 1].time);
+    scLine.setData(scLineData.map((x) => ({ time: x.time, value: x.value })));
+    scText();
+  } finally {
+    scBusy = false;
+  }
+}
+
+/** Минутные точки хвоста для графика: сама математика лежит в frames.js и сверяется тестами. */
+function tailPoints(b, folded) {
+  const out = [];
+  for (const x of ChartFrames.Frames.tailScores(b.data, folded, b.sch, b.hours)) {
+    const time = Math.floor(x.t / 1000) + tz;
+    out.push({ time, value: x.value, kind: x.kind, min: true });
+    scParts.set(time, x.parts);            // на минутах разбор точнее часового — перекрываем
+  }
+  return out;
+}
+
 async function loadScore(endMs) {
   const sch = scheme();
   scData = []; scParts = new Map(); scLineData = []; scLine.setData([]);
@@ -283,6 +324,12 @@ async function loadScore(endMs) {
       line.push({ time, value: got.total, kind });
       if (!scParts.has(time)) scParts.set(time, got.parts);
     }
+    // 4) минутный хвост: та же оценка, но на каждой минуте последних TAIL_H часов. Без него линия
+    //    стоит на месте целый час, а монета за этот час успевает дважды сходить на три процента.
+    scBase = { data, sch, hours, hourly: line.slice() };
+    const folded = ChartFrames.Frames.foldMinutes(await tailKlines(endQ));
+    if (folded.length) line.push(...tailPoints(scBase, folded));
+    line.sort((a, b) => a.time - b.time || (a.min ? 1 : -1));
     scLineData = line.filter((x, i, a) => !i || x.time > a[i - 1].time);
     const mags = scLineData.map((x) => Math.abs(x.value)).sort((a, b) => a - b);
     scRange = mags.length ? Math.max(4, Math.ceil(mags[Math.floor(mags.length * 0.95)] || 0)) : 4;
@@ -485,6 +532,7 @@ async function load() {
   document.querySelectorAll(".tf[data-tf]").forEach((b) => b.classList.toggle("on", b.dataset.tf === tf));
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
   if (lsTimer) { clearInterval(lsTimer); lsTimer = null; }
+  if (scTimer) { clearInterval(scTimer); scTimer = null; }   // иначе при смене таймфрейма таймеры копятся
   try {
     const step = TF_SEC[tf];
     // закрытая сделка: свечи до выхода (+30 свечей после), иначе — последние 500
@@ -528,7 +576,13 @@ async function load() {
     err.style.display = "block";
     return;
   }
-  if (!end) { connect(); lsTimer = setInterval(() => loadLS(0), 60000); }
+  if (!end) {
+    connect();
+    lsTimer = setInterval(() => loadLS(0), 60000);
+    // оценка обновляется вместе с ними: в сеть уходит один запрос минутных свечей, часовая
+    // основа переиспользуется
+    scTimer = setInterval(refreshTail, 60000);
+  }
 }
 
 function connect() {
