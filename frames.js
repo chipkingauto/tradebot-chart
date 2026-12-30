@@ -123,6 +123,15 @@
    *  обратно, а разгон за сутки ещё часами читает прежние проценты. Эти две рамки для того и
    *  нужны. Считаем по ценам ЗАКРЫТИЯ, как лаборатория, — расходиться с ней нельзя.
    */
+  // Часовые до минутного хвоста плюс сам хвост. Экстремум ищется по точкам ряда, поэтому густота
+  // ряда — это само число: бот и лаборатория берут здесь минутки, значит и линия на графике тоже,
+  // иначе она рисует не то, по чему принимается решение.
+  function fineSeries(h1, mins) {
+    if (!mins || !mins.length) return h1;
+    const cut = +mins[0][0];
+    return (h1 || []).filter(r => +r[0] < cut).concat(mins);
+  }
+
   function swingFeats(h1, tMs, winH, kind) {
     const out = { back_pk: null, peak_h: null };
     const frm = tMs - Math.round(winH) * H1;
@@ -227,7 +236,7 @@
     Object.assign(f, volGrowth(h1, tMs, data.volTf || 1, 12));
     Object.assign(f, flowFeats(h1, data.flow, tMs, at(data.funding, tMs, 1), winH || 4,
                                at(data.prem, tMs, 1)));
-    Object.assign(f, swingFeats(h1, tMs, winH || 4, kind));
+    Object.assign(f, swingFeats(fineSeries(h1, data.m1), tMs, winH || 4, kind));
     const nw = Math.max(2, Math.round(winH || 4));
     Object.assign(f, trendFeats(h1, tMs, H1, nw, "60"));
     Object.assign(f, trendFeats(halfHours(data.m1), tMs, H1 / 2, nw * 2, "30"));
@@ -375,5 +384,5 @@
   }
 
   root.Frames = { featsAt, scoreWith, preStat, volGrowth, flowFeats, fromBinance, foldMinutes,
-                  tailScores, swingFeats, trendFeats, halfHours, signalsOf, H1 };
+                  tailScores, swingFeats, fineSeries, trendFeats, halfHours, signalsOf, H1 };
 })(typeof module !== "undefined" && module.exports ? module.exports : (globalThis.ChartFrames = {}));

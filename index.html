@@ -73,7 +73,9 @@ const events = (q.get("ev") || "").split("~").map((x) => {
   // M — цель отодвинута рамками тейка: НИЧЕГО не исполнялось, позиция осталась целой.
   // x у неё — оценка рамок, y — новая цель в %. Раньше такие события приходили как T и
   // выглядели частичным закрытием, хотя ничего не закрывалось.
-  const m = /^([EDRTXM])(\d+)$/.exec(kn || "");
+  // S — несостоявшийся вход: автобот увидел сигнал, но не взял. Рисуется серым и полым.
+  // P — точка входа из мини-лаборатории точек: место, за которое можно было зацепиться.
+  const m = /^([EDRTXMSP])(\d+)$/.exec(kn || "");
   return m && +t > 0 ? { k: m[1], n: +m[2], t: +t, p: +p, x: +xx || 0, y: +yy || 0 } : null;
 }).filter(Boolean);
 let tf = ["1m", "5m", "15m", "1h", "4h", "1d", "1w"].includes(q.get("tf")) ? q.get("tf") : "15m";
@@ -223,7 +225,7 @@ function scText(t) {
 }
 
 /** Собрать всё, что нужно рамкам, и посчитать оценку на каждой часовой свече видимого куска. */
-const TAIL_H = 8;          // сколько последних часов считаем по минутам: столько же берёт бот
+const TAIL_H = 12;         // столько же, сколько минутная зона базы лаборатории и хвост бота
 let scBase = null;         // часовая основа последнего расчёта, чтобы хвост обновлять без неё
 let scTimer = null;
 
@@ -528,6 +530,14 @@ function setMarkers(firstBarTime) {
     const c = lsAt(time), cr = c == null ? "" : ` L${Math.round(c)}%`;
     const px = fmt(e.p) + cr;
     if (e.k === "E") return { time, position: buy, shape: up ? "arrowUp" : "arrowDown", color: "#2962ff", text: `🔵 ${px}` };
+    // ⚪️ Несостоявшийся вход: где автобот ВОШЁЛ БЫ, но не взял. Серый и полый, чтобы ни на взгляд
+    // не спутать с настоящим входом. Нужен, чтобы видеть, как монета пошла бы дальше — особенно
+    // после стопа, когда пара в блоке и сделки нет, а движение есть.
+    // 🎯 Точка входа: маленький жёлтый кружок без подписи. Их на графике бывает полсотни, и
+    // подпись у каждой превратила бы свечи в сплошной текст.
+    if (e.k === "P") return { time, position: buy, shape: "circle", color: "#e3b341", text: "" };
+    if (e.k === "S") return { time, position: buy, shape: up ? "arrowUp" : "arrowDown",
+      color: "#8a8f98", text: `⚪️ не взял ${px}${e.x ? " 🧠 " + (e.x > 0 ? "+" : "") + e.x : ""}` };
     if (e.k === "D") return { time, position: buy, shape: "circle", color: "#ff9800", text: `➕${e.n} ${px}${e.x ? " " + usd(e.x, true) : ""}` };
     if (e.k === "R") return { time, position: buy, shape: "circle", color: "#ab47bc", text: `🛟${e.n} ${px}${e.x ? " " + usd(e.x, true) : ""}` };
     if (e.k === "T") return { time, position: sell, shape: "square", color: "#26a69a", text: `🎯${e.n} ${px}${e.x ? " −" + Math.round(e.x) + "%" : ""}` };
