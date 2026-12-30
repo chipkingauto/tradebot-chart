@@ -145,7 +145,11 @@ async function loadLS(endMs) {
   const [a, p] = await Promise.all([get("globalLongShortAccountRatio"), get("topLongShortPositionRatio")]);
   const conv = (rows) => (Array.isArray(rows) ? rows : []).map((x) => ({ time: Math.floor(+x.timestamp / 1000) + tz, value: +x.longAccount * 100 }))
     .sort((x, y) => x.time - y.time).filter((x, i, arr) => !i || x.time > arr[i - 1].time);
-  lsData = conv(a); lsTopData = conv(p);
+  // Обрезаем по свечам. Линия тянется на 500 точек своего периода, и на минутном графике это
+  // 41 час против 8 часов свечей: лишние точки слева попадают в общую временную шкалу, видимый
+  // диапазон задан в индексах — и график уезжает в прошлое, приходится мотать обратно.
+  const clip = (rows) => (barTimes.length ? onBars(rows) : rows);
+  lsData = clip(conv(a)); lsTopData = clip(conv(p));
   lsAll.setData(lsData); lsTop.setData(lsTopData);
   const la = lsData.at(-1), lp = lsTopData.at(-1);
   let hint = "";
@@ -302,13 +306,19 @@ async function loadScore(endMs) {
     const raw = pages.flat();
     if (raw.length < 48) { scText(); return; }
     const per = `symbol=${sym}&period=1h&limit=500${endQ}`;
-    const [oiR, lsR, fuR] = await Promise.all([
+    const [oiR, lsR, fuR, prR] = await Promise.all([
       api("futures/data/openInterestHist", per),
       api("futures/data/globalLongShortAccountRatio", per),
       api("fapi/v1/fundingRate", `symbol=${sym}&limit=1000${endQ}`),
+      // 📐 базис той же ручкой, из которой он кладётся в базу лаборатории
+      api("fapi/v1/premiumIndexKlines", `symbol=${sym}&interval=1h&limit=1000${endQ}`),
     ]);
+    // минутки нужны дважды: получасовым рамкам и минутному хвосту линии
+    const mins = await tailKlines(endQ);
     const data = ChartFrames.Frames.fromBinance(raw, oiR, lsR, fuR,
                                                 (sch.common && +sch.common.vol_tf) || 1);
+    data.prem = (prR || []).map((k) => [+k[0], +k[4]]);
+    data.m1 = mins;                      // минутки для получасовых рамок
     const h1 = data.h1;
     // 1) где сигналы — тем же правилом, что в лаборатории; числа из схемы, не вбиты
     const sigs = ChartFrames.Frames.signalsOf(h1, sch.detect);
@@ -318,7 +328,7 @@ async function loadScore(endMs) {
       const set = (sch.scorers || {})[g.kind] || {};
       if (!(sch.signals && (sch.signals[g.kind] || {}).on)) continue;  // вид выключен в схеме
       const win = (set.dir && +set.dir.win) || 4;
-      const f = ChartFrames.Frames.featsAt(data, g.t, win);
+      const f = ChartFrames.Frames.featsAt(data, g.t, win, g.kind);
       if (!f) continue;
       const got = ChartFrames.Frames.scoreWith(set, f);
       const time = Math.floor(g.t / 1000) + tz;
@@ -338,7 +348,7 @@ async function loadScore(endMs) {
       const kind = h1[i][4] >= back ? "pump" : "dump";
       const set = (sch.scorers || {})[kind] || {};
       if (!Object.keys(set.s || {}).length) continue;
-      const f = ChartFrames.Frames.featsAt(data, h1[i][0], (set.dir && +set.dir.win) || 4);
+      const f = ChartFrames.Frames.featsAt(data, h1[i][0], (set.dir && +set.dir.win) || 4, kind);
       if (!f) continue;
       const got = ChartFrames.Frames.scoreWith(set, f);
       const time = Math.floor(h1[i][0] / 1000) + tz;
@@ -348,7 +358,7 @@ async function loadScore(endMs) {
     // 4) минутный хвост: та же оценка, но на каждой минуте последних TAIL_H часов. Без него линия
     //    стоит на месте целый час, а монета за этот час успевает дважды сходить на три процента.
     scBase = { data, sch, hours, hourly: line.slice() };
-    const folded = ChartFrames.Frames.foldMinutes(await tailKlines(endQ));
+    const folded = ChartFrames.Frames.foldMinutes(mins);
     if (folded.length) line.push(...tailPoints(scBase, folded));
     line.sort((a, b) => a.time - b.time || (a.min ? 1 : -1));
     scLineData = onBars(line);

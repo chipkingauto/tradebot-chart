@@ -84,10 +84,73 @@
     return out;
   }
 
+  /** 🟩🔗 Доля зелёных свечей и серия одного цвета подряд — как trend_feats в bot/strategy.py.
+   *
+   *  Накопительные рамки говорят, НАСКОЛЬКО ушла цена, эти — НАСТОЙЧИВО ли она идёт.
+   *  Серия со знаком: +4 это четыре зелёных подряд, −4 четыре красных.
+   */
+  function trendFeats(bars, tMs, stepMs, n, suffix) {
+    const out = {}; out["c_g" + suffix] = null; out["c_r" + suffix] = null;
+    const frm = tMs - n * stepMs;
+    let win = (bars || []).filter((k) => +k[0] > frm && +k[0] <= tMs && k.length > 4);
+    if (!win.length) return out;
+    win = win.slice(-n);
+    const col = win.map((k) => +k[4] > +k[1]);
+    out["c_g" + suffix] = col.filter(Boolean).length / col.length * 100;
+    const up = col[col.length - 1];
+    let run = 0;
+    for (let i = col.length - 1; i >= 0 && col[i] === up; i--) run++;
+    out["c_r" + suffix] = up ? run : -run;
+    return out;
+  }
+
+  /** Получасовые свечи из минутных: готовых получасовых у страницы, как и у бота, нет. */
+  function halfHours(minutes) {
+    const b = new Map();
+    for (const k of minutes || []) {
+      if (!k || k.length < 5) continue;
+      const t0 = Math.floor(+k[0] / 1800000) * 1800000;
+      const cur = b.get(t0);
+      if (!cur) b.set(t0, [t0, +k[1], +k[2], +k[3], +k[4]]);
+      else { cur[2] = Math.max(cur[2], +k[2]); cur[3] = Math.min(cur[3], +k[3]); cur[4] = +k[4]; }
+    }
+    return [...b.keys()].sort((x, y) => x - y).map((t) => b.get(t));
+  }
+
+  /** 📉⏳ Где внутри движения мы сейчас — как swing_feats в bot/strategy.py.
+   *
+   *  Накопительные рамки не отличают «растёт сейчас» от «выросло и уже падает»: монета сложилась
+   *  обратно, а разгон за сутки ещё часами читает прежние проценты. Эти две рамки для того и
+   *  нужны. Считаем по ценам ЗАКРЫТИЯ, как лаборатория, — расходиться с ней нельзя.
+   */
+  function swingFeats(h1, tMs, winH, kind) {
+    const out = { back_pk: null, peak_h: null };
+    const frm = tMs - Math.round(winH) * H1;
+    const win = (h1 || []).filter((k) => +k[0] >= frm && +k[0] <= tMs && +k[4] > 0);
+    if (win.length < 2) return out;
+    let hi = -Infinity, lo = Infinity, tHi = 0, tLo = 0;
+    for (const k of win) {
+      const c = +k[4];
+      if (c > hi) { hi = c; tHi = +k[0]; }
+      if (c < lo) { lo = c; tLo = +k[0]; }
+    }
+    const last = win[win.length - 1], px = +last[4];
+    if (!(hi > lo)) return out;
+    const up = kind !== "dump";
+    const back = up ? (hi - px) / (hi - lo) : (px - lo) / (hi - lo);
+    out.back_pk = Math.max(0, Math.min(100, back * 100));
+    out.peak_h = (+last[0] - (up ? tHi : tLo)) / H1;
+    return out;
+  }
+
   /** 🥊🐋💸📉 Кто двигает цену — как flow_feats в bot/strategy.py. */
-  function flowFeats(h1, flow, tMs, funding, winH) {
-    const out = { k_agr: null, k_whale: null, k_fund: null, k_divg: null };
+  function flowFeats(h1, flow, tMs, funding, winH, basis) {
+    const out = { k_agr: null, k_whale: null, k_fund: null, k_divg: null, k_basis: null };
     if (funding !== null && funding !== undefined) out.k_fund = funding * 100;
+    // 📐 Базис приходит готовым числом (премиум-индекс в долях) — переводим в проценты, как это
+    // делает flow_export.py для базы лаборатории. Ноль значащий, поэтому проверяем именно на
+    // отсутствие, а не на ложность.
+    if (basis !== null && basis !== undefined && Number.isFinite(basis)) out.k_basis = basis * 100;
     let cur = null;
     const past = [];
     for (const r of flow || []) {
@@ -115,7 +178,7 @@
   }
 
   /** Все признаки монеты на момент часовой свечи — построчно как features в backtest/calibrate.py. */
-  function featsAt(data, tMs, winH) {
+  function featsAt(data, tMs, winH, kind) {
     const h1 = data.h1 || [];
     const past = h1.filter((k) => k[0] <= tMs);
     if (past.length < 48) return null;
@@ -162,7 +225,12 @@
 
     Object.assign(f, preStat(h1, tMs + H1, winH || 4));
     Object.assign(f, volGrowth(h1, tMs, data.volTf || 1, 12));
-    Object.assign(f, flowFeats(h1, data.flow, tMs, at(data.funding, tMs, 1), winH || 4));
+    Object.assign(f, flowFeats(h1, data.flow, tMs, at(data.funding, tMs, 1), winH || 4,
+                               at(data.prem, tMs, 1)));
+    Object.assign(f, swingFeats(h1, tMs, winH || 4, kind));
+    const nw = Math.max(2, Math.round(winH || 4));
+    Object.assign(f, trendFeats(h1, tMs, H1, nw, "60"));
+    Object.assign(f, trendFeats(halfHours(data.m1), tMs, H1 / 2, nw * 2, "30"));
     f.nervK = f.nerv; f.deadF = f.dead; f.twinF = 0;
     f.force = f.ch_24h === null ? null : Math.abs(f.ch_24h);
     for (const [k, v] of Object.entries(data.mkt ? data.mkt(tMs) || {} : {})) f["m_" + k] = v;
@@ -227,6 +295,7 @@
       flow: (kl || []).filter((k) => k && k.length > 10)
         .map((k) => [num(k[0]), num(k[8]), num(k[10]), num(k[7])]),
       oi: (oi || []).map((x) => [num(x.timestamp), num(x.sumOpenInterest)]),
+      prem: [],   // премиум-индекс: заполняется отдельно, ручкой premiumIndexKlines
       ls: (ls || []).map((x) => [num(x.timestamp), num(x.longAccount) * 100]),
       funding: (fund || []).map((x) => [num(x.fundingTime), num(x.fundingRate)]),
       volTf: volTf || 1,
@@ -295,7 +364,7 @@
       const kind = m.row[4] >= ref[ref.length - 1][4] ? "pump" : "dump";
       const set = ((sch || {}).scorers || {})[kind] || {};
       if (!Object.keys(set.s || {}).length) continue;
-      const f = featsAt(data, m.t, (set.dir && +set.dir.win) || 4);
+      const f = featsAt(data, m.t, (set.dir && +set.dir.win) || 4, kind);
       if (!f) continue;
       const got = scoreWith(set, f);
       out.push({ t: m.t, value: got.total, kind, parts: got.parts });
@@ -306,5 +375,5 @@
   }
 
   root.Frames = { featsAt, scoreWith, preStat, volGrowth, flowFeats, fromBinance, foldMinutes,
-                  tailScores, signalsOf, H1 };
+                  tailScores, swingFeats, trendFeats, halfHours, signalsOf, H1 };
 })(typeof module !== "undefined" && module.exports ? module.exports : (globalThis.ChartFrames = {}));
